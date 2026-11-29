@@ -14,11 +14,22 @@ export type Resolution = { decision: "accepted" | "review" | "not_found"; reason
 
 const LAYERS = {
   "29510": "https://maps8.stlouis-mo.gov/arcgis/rest/services/ASSESSOR/PARCEL_PTS/MapServer/0",
-  "29183": "https://maps.sccmo.org/scc_gis/rest/services/appservices/JS_parcel_info/MapServer/0",
+  "29183": "https://gis.sccmo.org/scc_gis/rest/services/appservices/JS_parcel_info/MapServer/0",
   "29189": "https://services2.arcgis.com/w657bnjzrjguNyOy/ArcGIS/rest/services/STLCOparcels/FeatureServer/0",
 } as const;
 
-async function query(layer: string, where: string, outFields = "*") {
+// St. Charles publishes the same service on two hosts; maps.sccmo.org sits behind a bot challenge for servers.
+// We try the other official host and never try to get past a challenge.
+const ALT: Record<string, string> = { "https://gis.sccmo.org/": "https://maps.sccmo.org/" };
+async function query(layer: string, where: string, outFields = "*"): Promise<{ url: string; rows: any[] }> {
+  try { return await query1(layer, where, outFields); }
+  catch (e: any) {
+    const alt = Object.entries(ALT).find(([a]) => layer.startsWith(a));
+    if (alt && /web page|unavailable|fetch failed/.test(e.message)) return query1(layer.replace(alt[0], alt[1]), where, outFields);
+    throw e;
+  }
+}
+async function query1(layer: string, where: string, outFields = "*") {
   const params = new URLSearchParams({ where, outFields, returnGeometry: "false", f: "json" });
   const url = `${layer}/query?${params}`;
   for (let a = 0; a < 3; a++) {
