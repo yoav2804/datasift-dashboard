@@ -14,13 +14,13 @@ export type Resolution = { decision: "accepted" | "review" | "not_found"; reason
 
 const LAYERS = {
   "29510": "https://maps8.stlouis-mo.gov/arcgis/rest/services/ASSESSOR/PARCEL_PTS/MapServer/0",
-  "29183": "https://gis.sccmo.org/scc_gis/rest/services/appservices/JS_parcel_info/MapServer/0",
+  "29183": "https://gis-dev.sccmo.org/scc_gis/rest/services/open_data/Tax_Information_o/FeatureServer/0",  // county open-data portal (gis-sccmo.opendata.arcgis.com)
   "29189": "https://services2.arcgis.com/w657bnjzrjguNyOy/ArcGIS/rest/services/STLCOparcels/FeatureServer/0",
 } as const;
 
 // St. Charles publishes the same service on two hosts; maps.sccmo.org sits behind a bot challenge for servers.
 // We try the other official host and never try to get past a challenge.
-const ALT: Record<string, string> = { "https://gis.sccmo.org/": "https://maps.sccmo.org/" };
+const ALT: Record<string, string> = {};
 async function query(layer: string, where: string, outFields = "*"): Promise<{ url: string; rows: any[] }> {
   try { return await query1(layer, where, outFields); }
   catch (e: any) {
@@ -105,10 +105,11 @@ async function stCharles(p: P): Promise<Resolution> {
   steps.push({ filter: where, count: rows.length });
   const c = rows.filter((r) => subAgrees(p.subdivision, r.Subdivision));
   steps.push({ filter: `subdivision agrees with "${p.subdivision}"`, count: c.length });
-  const cands = c.map((r): Candidate => ({ jurisdiction: "29183", parcel_ns: "stc_parcel_id", parcel_id: String(r.parcel_id), alt_ids: { account: String(r.account ?? "") },
-    situs: r.SiteAddress ?? null, situs_zip: r.SitusZip ? String(r.SitusZip) : null, owner_names: splitOwners(r.owner), owner_mailing: r.MailingAddress ?? null,
-    legal: r.Legal ?? null, subdivision: r.Subdivision ?? null, prop_type: r.proptype ?? null, market_value: r.TotalMarketValue ?? null, assessed_value: r.ResidentialAssessedValue ?? null,
-    value_year: null, source_url: url, source_vintage: r.last_update_date ? new Date(r.last_update_date).toISOString().slice(0, 10) : null, raw: r }));
+  const cands = c.map((r): Candidate => ({ jurisdiction: "29183", parcel_ns: "stc_parcel_id", parcel_id: String(r.Parcel_ID), alt_ids: { account: String(r.Account ?? "") },
+    situs: [r.SiteAddress, r.SitusZip].filter(Boolean).join(", ").replace(/\s+,/g, ",") || null, situs_zip: r.SitusZip ? String(r.SitusZip) : null, owner_names: splitOwners(r.Owner), owner_mailing: r.MailingAddress ?? null,
+    legal: r.Legal ?? null, subdivision: r.Subdivision ?? null, prop_type: r.PropType ?? null, market_value: r.TotalMarketValue ?? null, assessed_value: r.ResidentialAssessedValue ?? null,
+    value_year: null, source_url: url, source_vintage: r.Date ? `county open data, updated ${new Date(r.Date).toISOString().slice(0, 10)}` : "county open data",
+    raw: { ...r, last_sale: r.SaleDate1 ? { date: new Date(r.SaleDate1).toISOString().slice(0, 10), book_page: r.BookPage1, from: r.PrevOwner1 } : null } }));
   if (p.partial_lot) return { decision: "review", reason: "partial lot / exception in the legal: needs a person to compare the strips", candidates: cands, steps };
   if (cands.length === 1) return { decision: "accepted", reason: "unique subdivision + lot", accepted: cands[0], candidates: cands, steps };
   return { decision: cands.length ? "review" : "not_found", reason: cands.length ? `${cands.length} candidates (plat ${p.plat_book ?? "?"}/${p.plat_page ?? "?"} must decide)` : "no parcel for that subdivision + lot", candidates: cands, steps };
