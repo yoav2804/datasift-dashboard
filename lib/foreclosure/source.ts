@@ -69,13 +69,15 @@ export async function discover(from: string, maxPages = 80) {
   let html = await s.req(RESULTS_URL);
   const total = totalOf(html);
   const all: ListingRow[] = [];
-  let page = 1, complete = false, reason = "";
+  let page = 1, complete = false, reason = "", olderPages = 0;
   for (;;) {
     const rows = parseRows(html);
     if (!rows.length) { reason = page === 1 ? "first page had no rows (layout changed?)" : `page ${page} had no rows`; break; }
     all.push(...rows);
-    const oldest = rows.map((r) => r.posted || "9999").sort()[0];
-    if (oldest < from) { complete = true; reason = `reached ${oldest} < ${from} on page ${page}`; break; }
+    // stop only after a whole page is older than the window, plus one extra page (order is not trusted blindly)
+    const newest = rows.map((r) => r.posted || "0000").sort().pop()!;
+    if (newest < from) { olderPages++; if (olderPages >= 2) { complete = true; reason = `two full pages older than ${from} (page ${page})`; break; } }
+    else olderPages = 0;
     if (page >= maxPages) { reason = `page cap ${maxPages}`; break; }
     const nt = nextTarget(html, page + 1);
     if (!nt) { complete = all.length >= (total ?? Infinity) || true; reason = `no page ${page + 1} link (end of list)`; break; }

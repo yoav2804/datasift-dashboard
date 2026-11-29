@@ -61,6 +61,12 @@ export async function runWorker(opts: { trigger: "schedule" | "manual" | "replay
       }
       await new Promise((r) => setTimeout(r, 300));
     }
+    // 3. retry parcel lookups that failed for technical reasons (layer down / blocked), using the stored notice
+    const retry = await select("fc_cases", { property_status: "eq.review", review_question: "like.Parcel lookup failed*", limit: "20" });
+    for (const c of retry) {
+      const [n] = await select("fc_notices", { case_id: `eq.${c.case_id}`, order: "posted_date.desc", limit: "1" });
+      if (n?.parsed) { bump("parcel_retries"); await resolveForCase(c, n.parsed, bump); }
+    }
     const left = await select("fc_listing", { source: `eq.${SOURCE}`, relevant: "eq.true", detail_state: "in.(pending,failed)", detail_attempts: "lt.5", select: "ad_id" });
     counts.queue_left = left.length;
     const status = errors.length ? "partial" : "ok";
@@ -105,6 +111,10 @@ async function processNotice(n: any, p: any, issues: string[], bump: (k: string,
   await update("fc_notices", { notice_id: `eq.${n.notice_id}` }, { case_id: c.case_id, status: "linked" });
   if (found && found.property_status === "resolved") return;   // collateral already settled for this case
 
+  await resolveForCase(c, p, bump);
+}
+
+async function resolveForCase(c: any, p: any, bump: (k: string, n?: number) => void) {
   // property identity
   let res;
   try { res = await resolveParcel(p); } catch (e: any) { bump("parcel_errors"); await update("fc_cases", { case_id: `eq.${c.case_id}` }, { property_status: "review", review_question: `Parcel lookup failed: ${e.message}` }); return; }

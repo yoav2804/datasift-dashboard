@@ -19,12 +19,14 @@ const LAYERS = {
 } as const;
 
 async function query(layer: string, where: string, outFields = "*") {
-  const params = new URLSearchParams({ where, outFields, returnGeometry: "false", f: "json", resultRecordCount: "2000" });
+  const params = new URLSearchParams({ where, outFields, returnGeometry: "false", f: "json" });
   const url = `${layer}/query?${params}`;
   for (let a = 0; a < 3; a++) {
-    const r = await fetch(url, { cache: "no-store" });
+    const r = await fetch(url, { cache: "no-store", headers: { Accept: "application/json", "User-Agent": "TJCapital-DataManager/1.0 (parcel lookup; tj.capital.re@gmail.com)" } });
     if (r.status === 429 || r.status >= 500) { await new Promise((s) => setTimeout(s, 1000 * (a + 1))); continue; }
-    const j = await r.json();
+    const text = await r.text();
+    if (!text.trim().startsWith("{")) throw new Error(`parcel layer answered ${r.status} with a web page, not data (${(text.match(/<title>([^<]*)/i)?.[1] || "no title").trim().slice(0, 80)})`);
+    const j = JSON.parse(text);
     if (j.error) throw new Error(`parcel layer error: ${j.error.message} (${where})`);
     if (j.exceededTransferLimit) throw new Error(`parcel query hit the transfer limit; narrow it (${where})`);
     return { url, rows: (j.features || []).map((f: any) => f.attributes) as any[] };
