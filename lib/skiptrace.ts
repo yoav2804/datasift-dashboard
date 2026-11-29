@@ -43,14 +43,19 @@ export async function runSkipTrace(muni_id: string, limit: number, sandbox: bool
   const [run] = await upsert("skip_runs", [{ muni_id, sandbox, items: items.length }], { returning: true });
   try {
     const k = await key();
-    const r = await fetch(`${sandbox ? SANDBOX : LIVE}/v1/api/trace/lookup/`, {
-      method: "POST", cache: "no-store",
-      headers: { Authorization: `Bearer ${k}`, "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify(items.map((i) => i.request)) });
-    const text = await r.text();
-    if (!r.ok) throw new Error(`Tracerfy ${r.status}: ${text.slice(0, 300)}`);
-    const j = JSON.parse(text);
-    const answers: any[] = Array.isArray(j) ? j : Array.isArray(j?.results) ? j.results : Array.isArray(j?.data) ? j.data : [j];
+    // One address per call: the batch form is not accepted by every Tracerfy server (the sandbox rejects arrays).
+    const answers: any[] = [];
+    for (const it of items) {
+      const r = await fetch(`${sandbox ? SANDBOX : LIVE}/v1/api/trace/lookup/`, {
+        method: "POST", cache: "no-store",
+        headers: { Authorization: `Bearer ${k}`, "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(it.request) });
+      const text = await r.text();
+      if (r.status === 402) throw new Error("Tracerfy: not enough credits");
+      if (!r.ok) { answers.push({ hit: false, error: `${r.status}: ${text.slice(0, 200)}` }); continue; }
+      answers.push(JSON.parse(text));
+    }
+    if (answers.every((a) => a.error)) throw new Error(`Tracerfy: every lookup failed (${answers[0].error})`);
 
     const results: any[] = [], phones: any[] = [];
     items.forEach((it, idx) => {
