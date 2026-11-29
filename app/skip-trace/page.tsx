@@ -10,7 +10,7 @@ export const maxDuration = 60;
 const MUNI = "stl-hazelwood", LIMIT = 10;
 const yes = (v: any) => (v === true ? "yes" : v === false ? "no" : "–");
 const fmt = (p: string) => p.replace(/^\+1(\d{3})(\d{3})(\d{4})$/, "($1) $2-$3");
-const textable = (p: any) => /mobile|wireless|cell/i.test(p.phone_type || "") && !p.dnc && !p.tcpa && !p.litigator && !p.deceased;
+const textable = (p: any) => /mobile|wireless|cell/i.test(p.phone_type || "") && p.dnc === false && p.tcpa !== true && p.litigator !== true && p.deceased !== true;
 
 export default async function SkipTrace() {
   const [q, runs, results, phones] = await Promise.all([

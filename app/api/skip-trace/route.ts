@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { pickQueue, runSkipTrace, CREDITS_PER_HIT, MAX_PER_CALL } from "@/lib/skiptrace";
+import { pickQueue, runSkipTrace, submitAdvanced, collectAdvanced, CREDITS_PER_HIT, MAX_PER_CALL } from "@/lib/skiptrace";
 export const maxDuration = 120;
 // Dashboard only (login cookie, via middleware).
 // GET  ?muni=stl-hazelwood&limit=10            -> preview: which addresses would be sent, nothing is called
@@ -15,6 +15,10 @@ export async function GET(req: Request) {
 }
 export async function POST(req: Request) {
   const b = await req.json().catch(() => ({}));
-  try { return NextResponse.json(await runSkipTrace(String(b.muni || "stl-hazelwood"), Number(b.limit || 10), b.sandbox !== false)); }
+  try {
+    // {mode:"advanced", muni, addresses:[address_norm...]} submits an owner trace; {mode:"collect", run_id} saves its results
+    if (b.mode === "advanced") return NextResponse.json(await submitAdvanced(String(b.muni || "stl-hazelwood"), (b.addresses || []).map(String)));
+    if (b.mode === "collect") return NextResponse.json(await collectAdvanced(Number(b.run_id)));
+    return NextResponse.json(await runSkipTrace(String(b.muni || "stl-hazelwood"), Number(b.limit || 10), b.sandbox !== false)); }
   catch (e: any) { return NextResponse.json({ ok: false, error: e.message }, { status: 500 }); }
 }
