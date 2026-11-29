@@ -61,14 +61,14 @@ export async function runSkipTrace(muni_id: string, limit: number, sandbox: bool
     items.forEach((it, idx) => {
       const a = answers[idx] ?? {};
       const persons: any[] = Array.isArray(a.persons) ? a.persons : [];
-      results.push({ run_id: run.run_id, muni_id, address_norm: it.address_norm, request: it.request, response: a,
+      results.push({ provider: "tracerfy", run_id: run.run_id, muni_id, address_norm: it.address_norm, request: it.request, response: a,
         hit: !!a.hit, persons: persons.length, credits: Number(a.credits_deducted ?? 0) });
       for (const p of persons) {
         const ma = p.mailing_address ?? {};
         for (const ph of Array.isArray(p.phones) ? p.phones : []) {
           const num = e164(typeof ph === "string" ? ph : ph.number ?? ph.phone);
           if (!num) continue;
-          phones.push({ muni_id, address_norm: it.address_norm, phone: num,
+          phones.push({ provider: "tracerfy", muni_id, address_norm: it.address_norm, phone: num,
             person_name: p.full_name ?? [p.first_name, p.last_name].filter(Boolean).join(" "),
             owner: bool(p.property_owner), deceased: bool(p.deceased), litigator: bool(p.litigator),
             phone_type: ph.type ?? ph.phone_type ?? null, carrier: ph.carrier ?? null,
