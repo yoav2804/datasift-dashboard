@@ -1,0 +1,132 @@
+// Official parcel adapters for the three jurisdictions. Candidates come from the legal description (subdivision, lot,
+// block, unit/building, city block); an owner name may only corroborate a parcel that is already unique, never pick one.
+import type { Parsed } from "./parse";
+
+type P = Parsed["parsed"];
+export type Candidate = {
+  jurisdiction: string; parcel_ns: string; parcel_id: string; alt_ids: Record<string, string>;
+  situs: string | null; situs_zip: string | null; owner_names: string[]; owner_mailing: string | null;
+  legal: string | null; subdivision: string | null; prop_type: string | null;
+  market_value: number | null; assessed_value: number | null; value_year: string | null;
+  source_url: string; source_vintage: string | null; raw: any;
+};
+export type Resolution = { decision: "accepted" | "review" | "not_found"; reason: string; accepted?: Candidate; candidates: Candidate[]; steps: { filter: string; count: number }[] };
+
+const LAYERS = {
+  "29510": "https://maps8.stlouis-mo.gov/arcgis/rest/services/ASSESSOR/PARCEL_PTS/MapServer/0",
+  "29183": "https://maps.sccmo.org/scc_gis/rest/services/appservices/JS_parcel_info/MapServer/0",
+  "29189": "https://services2.arcgis.com/w657bnjzrjguNyOy/ArcGIS/rest/services/STLCOparcels/FeatureServer/0",
+} as const;
+
+async function query(layer: string, where: string, outFields = "*") {
+  const params = new URLSearchParams({ where, outFields, returnGeometry: "false", f: "json", resultRecordCount: "2000" });
+  const url = `${layer}/query?${params}`;
+  for (let a = 0; a < 3; a++) {
+    const r = await fetch(url, { cache: "no-store" });
+    if (r.status === 429 || r.status >= 500) { await new Promise((s) => setTimeout(s, 1000 * (a + 1))); continue; }
+    const j = await r.json();
+    if (j.error) throw new Error(`parcel layer error: ${j.error.message} (${where})`);
+    if (j.exceededTransferLimit) throw new Error(`parcel query hit the transfer limit; narrow it (${where})`);
+    return { url, rows: (j.features || []).map((f: any) => f.attributes) as any[] };
+  }
+  throw new Error(`parcel layer unavailable (${layer})`);
+}
+
+const up = (s: any) => String(s ?? "").toUpperCase().replace(/\s+/g, " ").trim();
+const sq = (s: string) => s.replace(/'/g, "''");
+const STOP = new Set(["THE", "OF", "AND", "ADDITION", "SUBDIVISION", "PLAT", "NO", "PHASE", "SECTION", "AT", "A", "CONDOMINIUM", "CONDOMINIUMS", "TOWNHOMES", "ESTATES", "FIRST", "SECOND", "THIRD"]);
+// the most distinctive word of a subdivision name, for a LIKE query (the full match is checked afterwards)
+const keyWord = (sub: string) => up(sub).replace(/[^A-Z0-9 ]/g, " ").split(" ").filter((w) => w.length > 3 && !STOP.has(w)).sort((a, b) => b.length - a.length)[0] || null;
+const words = (s: string) => up(s).replace(/[^A-Z0-9 ]/g, " ").split(" ").filter((w) => w && !STOP.has(w));
+const subAgrees = (a: string | null, b: string | null) => { if (!a || !b) return false; const A = words(a), B = new Set(words(b)); return A.filter((w) => w.length > 2).every((w) => B.has(w) || Array.from(B).some((x) => x.startsWith(w.slice(0, 4)))); };
+
+export function splitOwners(s: string | null | undefined): string[] {
+  return up(s).split(/\s*[*&;]\s*|\s+AND\s+/).map((x) => x.trim()).filter(Boolean);
+}
+// surnames from "First M Last" (ad) vs "LAST FIRST M" (assessor): agreement on the surname + first initial
+export function ownerAgreement(borrowers: string[], owners: string[]) {
+  const O = owners.map(up);
+  const per = borrowers.map((b) => {
+    const parts = up(b).replace(/[^A-Z ]/g, "").split(" ").filter((p) => !/^(JR|SR|II|III|IV)$/.test(p));
+    const last = parts[parts.length - 1], first = parts[0];
+    const hit = O.find((o) => new RegExp(`\\b${last}\\b`).test(o) && new RegExp(`\\b${first[0]}`).test(o.replace(new RegExp(`\\b${last}\\b`), "")));
+    return { borrower: b, owner: hit ?? null };
+  });
+  return { all: per.length > 0 && per.every((p) => p.owner), any: per.some((p) => p.owner), per };
+}
+
+async function stLouisCity(p: P): Promise<Resolution> {
+  const steps: Resolution["steps"] = [];
+  if (!p.city_block) return { decision: "review", reason: "no city block in the legal description", candidates: [], steps };
+  const [blockNum, suffix] = p.city_block.split(" ");
+  const st = p.street ? up(p.street).replace(/\s+(AVENUE|AVE|STREET|ST|DRIVE|DR|BOULEVARD|BLVD|PLACE|PL|COURT|CT|LANE|LN|ROAD|RD|TERRACE|TER)$/, "") : null;
+  const where = st ? `UPPER(StName) LIKE '${sq(st.slice(0, 6))}%'` : `ColCityBlock LIKE '${sq(blockNum)}%'`;
+  const fields = "SITEADDR,ZIP,ColCityBlock,ColParcelId,ParcelId,LegalDesc1,LegalDesc2,LegalDesc3,LegalDesc4,LegalDesc5,FRONTAGE,OWNERNAME,OWNERNAME2,StName";
+  const { url, rows } = await query(LAYERS["29510"], where, fields);
+  steps.push({ filter: where, count: rows.length });
+  const legalOf = (r: any) => up([r.LegalDesc1, r.LegalDesc2, r.LegalDesc3, r.LegalDesc4, r.LegalDesc5].filter(Boolean).join(" "));
+  let c = rows.filter((r) => String(r.ColCityBlock ?? "").replace(/\D.*$/, "").replace(/^0+/, "") === blockNum.replace(/^0+/, "") || String(r.ColParcelId ?? "").startsWith(blockNum));
+  steps.push({ filter: `city block ${blockNum}`, count: c.length });
+  if (suffix) { const s2 = c.filter((r) => up(r.ColCityBlock).includes(suffix) || legalOf(r).includes(`${blockNum}${suffix}`) || legalOf(r).includes(`${blockNum} ${suffix}`) || legalOf(r).includes(`${blockNum}-${suffix}`)); if (s2.length) c = s2; steps.push({ filter: `block suffix ${suffix}`, count: c.length }); }
+  if (p.lots.length) { const lot = p.lots[0]; const c2 = c.filter((r) => new RegExp(`\\bLOTS?\\s+(?:[\\w,& ]*\\b)?${lot}\\b`).test(legalOf(r))); if (c2.length) c = c2; steps.push({ filter: `lot ${lot}`, count: c.length }); }
+  if (p.frontage_ft && c.length > 1) { const c3 = c.filter((r) => Math.abs(Number(String(r.FRONTAGE).replace(/[^\d.]/g, "")) - p.frontage_ft!) < 0.6); if (c3.length) c = c3; steps.push({ filter: `frontage ${p.frontage_ft} ft`, count: c.length }); }
+  const cands = c.map((r): Candidate => ({ jurisdiction: "29510", parcel_ns: "stl_city_collector", parcel_id: String(r.ColParcelId), alt_ids: { assessor_parcel: String(r.ParcelId ?? ""), city_block: String(r.ColCityBlock ?? "") },
+    situs: r.SITEADDR ?? null, situs_zip: r.ZIP ? String(r.ZIP) : null, owner_names: [r.OWNERNAME, r.OWNERNAME2].filter(Boolean).flatMap(splitOwners), owner_mailing: null,
+    legal: legalOf(r), subdivision: null, prop_type: null, market_value: null, assessed_value: null, value_year: null, source_url: url, source_vintage: "live layer", raw: r }));
+  if (cands.length === 1) {
+    const r = cands[0]; const frontOk = !p.frontage_ft || Math.abs(Number(String(r.raw.FRONTAGE).replace(/[^\d.]/g, "")) - p.frontage_ft) < 0.6;
+    const lotOk = !p.lots.length || new RegExp(`\\b${p.lots[0]}\\b`).test(r.legal || "");
+    if (frontOk && lotOk) return { decision: "accepted", reason: "unique city block + lot, frontage agrees", accepted: r, candidates: cands, steps };
+    return { decision: "review", reason: `single candidate but ${!lotOk ? "lot" : "frontage"} does not agree`, candidates: cands, steps };
+  }
+  return { decision: cands.length ? "review" : "not_found", reason: cands.length ? `${cands.length} candidates on block ${blockNum}` : "no parcel on that block/street", candidates: cands, steps };
+}
+
+async function stCharles(p: P): Promise<Resolution> {
+  const steps: Resolution["steps"] = [];
+  const kw = p.subdivision ? keyWord(p.subdivision) : null;
+  if (!kw || !p.lots.length) return { decision: "review", reason: "subdivision or lot missing in the legal description", candidates: [], steps };
+  const lot = p.lots[0].split(/[ ,&]/)[0];
+  const where = `UPPER(Subdivision) LIKE '%${sq(kw)}%' AND UPPER(LotNumber) = '${sq(lot)}'`;
+  const { url, rows } = await query(LAYERS["29183"], where);
+  steps.push({ filter: where, count: rows.length });
+  const c = rows.filter((r) => subAgrees(p.subdivision, r.Subdivision));
+  steps.push({ filter: `subdivision agrees with "${p.subdivision}"`, count: c.length });
+  const cands = c.map((r): Candidate => ({ jurisdiction: "29183", parcel_ns: "stc_parcel_id", parcel_id: String(r.parcel_id), alt_ids: { account: String(r.account ?? "") },
+    situs: r.SiteAddress ?? null, situs_zip: r.SitusZip ? String(r.SitusZip) : null, owner_names: splitOwners(r.owner), owner_mailing: r.MailingAddress ?? null,
+    legal: r.Legal ?? null, subdivision: r.Subdivision ?? null, prop_type: r.proptype ?? null, market_value: r.TotalMarketValue ?? null, assessed_value: r.ResidentialAssessedValue ?? null,
+    value_year: null, source_url: url, source_vintage: r.last_update_date ? new Date(r.last_update_date).toISOString().slice(0, 10) : null, raw: r }));
+  if (p.partial_lot) return { decision: "review", reason: "partial lot / exception in the legal: needs a person to compare the strips", candidates: cands, steps };
+  if (cands.length === 1) return { decision: "accepted", reason: "unique subdivision + lot", accepted: cands[0], candidates: cands, steps };
+  return { decision: cands.length ? "review" : "not_found", reason: cands.length ? `${cands.length} candidates (plat ${p.plat_book ?? "?"}/${p.plat_page ?? "?"} must decide)` : "no parcel for that subdivision + lot", candidates: cands, steps };
+}
+
+async function stLouisCounty(p: P): Promise<Resolution> {
+  const steps: Resolution["steps"] = [];
+  const kw = p.subdivision ? keyWord(p.subdivision) : null;
+  if (!kw) return { decision: "review", reason: "no subdivision in the legal description", candidates: [], steps };
+  let where = `UPPER(SUBDIVISIO) LIKE '%${sq(kw)}%'`;
+  if (p.unit && p.building) where += ` AND UPPER(LEGAL) LIKE '%BLDG ${sq(p.building)} %' AND (UPPER(LEGAL) LIKE '%APT ${sq(p.unit)} %' OR UPPER(LEGAL) LIKE '%UNIT ${sq(p.unit)} %')`;
+  else if (p.lots.length) where += ` AND (LOTNUM = '${sq(p.lots[0])}' OR UPPER(LEGAL) LIKE '%LOT ${sq(p.lots[0])} %' OR UPPER(LEGAL) LIKE '%LOT ${sq(p.lots[0])}')`;
+  else return { decision: "review", reason: "no lot or condo unit in the legal description", candidates: [], steps };
+  const { url, rows } = await query(LAYERS["29189"], where);
+  steps.push({ filter: where, count: rows.length });
+  let c = rows.filter((r) => subAgrees(p.subdivision, r.SUBDIVISIO));
+  steps.push({ filter: `subdivision agrees with "${p.subdivision}"`, count: c.length });
+  if (p.block && c.length > 1) { const c2 = c.filter((r) => up(r.BLOCKNUM) === up(p.block) || up(r.LEGAL).includes(`BLOCK ${up(p.block)}`)); if (c2.length) c = c2; steps.push({ filter: `block ${p.block}`, count: c.length }); }
+  const cands = c.map((r): Candidate => ({ jurisdiction: "29189", parcel_ns: "stl_county_locator", parcel_id: String(r.LOCATOR), alt_ids: { parent_locator: String(r.PARENT_LOC ?? "") },
+    situs: [r.PROP_ADD, r.PROP_ZIP].filter(Boolean).join(", ") || null, situs_zip: r.PROP_ZIP ? String(r.PROP_ZIP) : null, owner_names: splitOwners(r.OWNER_NAME),
+    owner_mailing: [r.OWN_ADD, r.OWN_CITY, r.OWN_STATE, r.OWN_ZIP].filter(Boolean).join(", ") || null, legal: up(r.LEGAL) || null, subdivision: r.SUBDIVISIO ?? null,
+    prop_type: r.LUCODE ?? r.PROPCLASS ?? null, market_value: r.TOTAPVAL ?? null, assessed_value: r.TOTASSMT ?? null, value_year: r.TAXYR ? String(r.TAXYR) : null,
+    source_url: url, source_vintage: r.TAXYR ? `county GIS copy, tax year ${r.TAXYR}` : "county GIS copy", raw: r }));
+  if (p.partial_lot) return { decision: "review", reason: "partial lot / exception in the legal: needs a person to compare the strips", candidates: cands, steps };
+  if (cands.length === 1) return { decision: "accepted", reason: p.unit ? "unique condo building + unit in the subdivision" : "unique subdivision + lot", accepted: cands[0], candidates: cands, steps };
+  return { decision: cands.length ? "review" : "not_found", reason: cands.length ? `${cands.length} candidates` : "no parcel for that legal", candidates: cands, steps };
+}
+
+export async function resolveParcel(p: P): Promise<Resolution> {
+  if (p.jurisdiction === "29510") return stLouisCity(p);
+  if (p.jurisdiction === "29183") return stCharles(p);
+  if (p.jurisdiction === "29189") return stLouisCounty(p);
+  return { decision: "review", reason: `jurisdiction ${p.jurisdiction ?? "unknown"}`, candidates: [], steps: [] };
+}
