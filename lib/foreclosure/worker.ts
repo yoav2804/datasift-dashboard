@@ -10,7 +10,7 @@ const today = () => new Date().toISOString().slice(0, 10);
 const daysAgo = (d: string, n: number) => new Date(new Date(d + "T12:00:00Z").getTime() - n * 864e5).toISOString().slice(0, 10);
 const OVERLAP_DAYS = 7;
 
-export async function runWorker(opts: { trigger: "schedule" | "manual" | "replay"; from?: string; maxDetails?: number; skipDiscovery?: boolean }) {
+export async function runWorker(opts: { trigger: "schedule" | "manual" | "replay"; from?: string; maxDetails?: number; skipDiscovery?: boolean; reresolve?: boolean }) {
   const counts: Record<string, number> = {};
   const bump = (k: string, n = 1) => (counts[k] = (counts[k] || 0) + n);
   const [cp] = await select("fc_checkpoints", { source: `eq.${SOURCE}`, jurisdiction: "eq.all" });
@@ -62,10 +62,14 @@ export async function runWorker(opts: { trigger: "schedule" | "manual" | "replay
       await new Promise((r) => setTimeout(r, 300));
     }
     // 3. retry parcel lookups that failed for technical reasons (layer down / blocked), using the stored notice
-    const retry = await select("fc_cases", { property_status: "eq.review", review_question: "like.Parcel lookup failed*", limit: "20" });
+    const retry = opts.reresolve
+      ? await select("fc_cases", { or: "(property_status.eq.review,ownership_status.eq.review)", limit: "60" })
+      : await select("fc_cases", { property_status: "eq.review", review_question: "like.Parcel lookup failed*", limit: "20" });
     for (const c of retry) {
       const [n] = await select("fc_notices", { case_id: `eq.${c.case_id}`, order: "posted_date.desc", limit: "1" });
-      if (n?.parsed) { bump("parcel_retries"); await resolveForCase(c, n.parsed, bump); }
+      if (n?.parsed) { bump("parcel_retries"); const p2 = opts.reresolve && n.ad_text ? parseAd(n.ad_text).parsed : n.parsed;
+        if (opts.reresolve) { await update("fc_notices", { notice_id: `eq.${n.notice_id}` }, { parsed: p2 }); await update("fc_cases", { case_id: `eq.${c.case_id}` }, { borrowers: p2.borrowers }); }
+        await resolveForCase(c, p2, bump); }
     }
     const left = await select("fc_listing", { source: `eq.${SOURCE}`, relevant: "eq.true", detail_state: "in.(pending,failed)", detail_attempts: "lt.5", select: "ad_id" });
     counts.queue_left = left.length;

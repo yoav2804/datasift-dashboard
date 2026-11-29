@@ -67,7 +67,9 @@ export function parseAd(raw: string) {
     kind, jurisdiction, recorder, situated,
     borrowers_text: borrowerText,
     borrowers: borrowerText ? borrowerText
-      .replace(/,?\s*(?:husband and wife|wife and husband|as joint tenants[^,]*|as tenants by the entirety|a (?:single|married|unmarried) (?:man|woman|person)|an unmarried (?:man|woman|person)|unmarried|single|married|individually|his wife|her husband)\b/gi, "")
+      .replace(/,?\s*(?:as\s+)?(?:joint tenants|tenants)[^,]*/gi, "").replace(/,?\s*not as tenants in common/gi, "")
+      .replace(/,?\s*(?:husband and wife|wife and husband|as tenants by the entirety|an? (?:single|married|unmarried|divorced|widowed) (?:man|woman|person)|unmarried|single|married|divorced|widowed|individually|his wife|her husband|a widow(?:er)?)\b/gi, "")
+      .replace(/\b(?:man|woman|person|spouse)\b/gi, "")
       .split(/,\s*|\s+and\s+|;\s*/i).map((s) => s.trim()).filter((s) => s.length > 2 && /\s/.test(s)) : [],
     deed_date: toISO(deedDate), deed_book: book?.[1] ?? null, deed_page: book?.[2] ?? null, deed_instrument: instrument,
     modified: /modif/i.test(t), partial_release: /partial release/i.test(t),
