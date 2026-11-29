@@ -91,3 +91,67 @@ export async function runSkipTrace(muni_id: string, limit: number, sandbox: bool
     throw e;
   }
 }
+
+// ---------- Advanced trace: owner from property records (pierces LLCs / trusts), async queue ----------
+// Submitted as a CSV to POST /v1/api/trace/ with trace_type=advanced and full_dataset=true, so each hit also carries
+// DNC / TCPA / litigator / deceased / property_owner flags (5 credits per hit, 0 per miss).
+const ADV = "tracerfy-advanced";
+const csvCell = (v: any) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+const streetKey = (a: string) => String(a || "").toUpperCase().replace(/[^A-Z0-9 ]/g, " ").split(/\s+/).filter(Boolean).slice(0, 2).join(" ");
+
+export async function submitAdvanced(muni_id: string, addresses: string[]) {
+  const { city } = await pickQueue(muni_id, 0);
+  const rows = addresses.slice(0, 100).map((a) => ({ address: title(a), city, state: "MO" }));
+  if (!rows.length) throw new Error("No addresses given");
+  const k = await key();
+  const csv = "address,city,state\n" + rows.map((r) => [r.address, r.city, r.state].map(csvCell).join(",")).join("\n") + "\n";
+  const fd = new FormData();
+  fd.append("csv_file", new Blob([csv], { type: "text/csv" }), "trace.csv");
+  for (const [f, v] of Object.entries({ address_column: "address", city_column: "city", state_column: "state", trace_type: "advanced", full_dataset: "true" })) fd.append(f, v);
+  const r = await fetch(`${LIVE}/v1/api/trace/`, { method: "POST", body: fd, headers: { Authorization: `Bearer ${k}`, Accept: "application/json" }, cache: "no-store" });
+  const text = await r.text();
+  if (!r.ok) throw new Error(`Tracerfy ${r.status}: ${text.slice(0, 300)}`);
+  const j = JSON.parse(text);
+  const [run] = await upsert("skip_runs", [{ provider: ADV, trace_type: "advanced", muni_id, sandbox: false, items: rows.length, queue_id: String(j.queue_id), addresses }], { returning: true });
+  return { ok: true, run_id: run.run_id, queue_id: j.queue_id, rows: rows.length, wait_seconds: j.estimated_wait_seconds, status: j.status };
+}
+
+// Collects a finished advanced queue into skip_results / skip_phones (provider 'tracerfy-advanced').
+export async function collectAdvanced(run_id: number) {
+  const [run] = await select("skip_runs", { run_id: `eq.${run_id}` });
+  if (!run?.queue_id) throw new Error("Run has no queue id");
+  const k = await key();
+  const r = await fetch(`${LIVE}/v1/api/queue/${run.queue_id}`, { headers: { Authorization: `Bearer ${k}`, Accept: "application/json" }, cache: "no-store" });
+  const text = await r.text();
+  if (r.status === 409 || r.status === 202) return { ok: true, ready: false };
+  if (!r.ok) throw new Error(`Tracerfy ${r.status}: ${text.slice(0, 300)}`);
+  const recs: any[] = JSON.parse(text);
+  if (!Array.isArray(recs)) return { ok: true, ready: false };
+  const byKey = new Map<string, any[]>();
+  for (const x of recs) byKey.set(streetKey(x.address), [...(byKey.get(streetKey(x.address)) || []), x]);
+
+  const results: any[] = [], phones: any[] = [];
+  for (const a of (run.addresses as string[]) || []) {
+    const hits = byKey.get(streetKey(a)) || [];
+    results.push({ provider: ADV, run_id, muni_id: run.muni_id, address_norm: a, request: { address: title(a) }, response: hits, hit: hits.length > 0, persons: hits.length, credits: hits.length ? CREDITS_PER_HIT : 0 });
+    for (const x of hits) {
+      const fd = x.full_dataset ?? {};
+      const name = [x.first_name, x.last_name].filter(Boolean).join(" ");
+      const mail = [x.mail_address, x.mail_city, x.mail_state].filter(Boolean).join(", ") || null;
+      const base = { provider: ADV, muni_id: run.muni_id, address_norm: a, person_name: name, owner: fd.property_owner ?? true,
+        deceased: bool(fd.deceased), litigator: bool(fd.litigator), mailing_address: mail };
+      if (Array.isArray(fd.phones) && fd.phones.length) {
+        for (const ph of fd.phones) { const num = e164(ph.number); if (num) phones.push({ ...base, phone: num, phone_type: ph.type ?? null, carrier: ph.carrier ?? null, dnc: bool(ph.dnc), tcpa: bool(ph.tcpa), rank: ph.rank != null ? Number(ph.rank) : null }); }
+      } else {
+        // no flags returned: keep the numbers but DNC stays unknown, so they are NOT textable
+        const cols = [["primary_phone", x.primary_phone_type], ...[1, 2, 3, 4, 5].map((i) => [`mobile_${i}`, "Mobile"]), ...[1, 2, 3].map((i) => [`landline_${i}`, "Landline"])];
+        cols.forEach(([c, t], i) => { const num = e164(x[c as string]); if (num) phones.push({ ...base, phone: num, phone_type: t ?? null, carrier: null, dnc: null, tcpa: null, rank: i + 1 }); });
+      }
+    }
+  }
+  await upsert("skip_results", results, { onConflict: "provider,muni_id,address_norm" });
+  await upsert("skip_phones", phones, { onConflict: "provider,muni_id,address_norm,phone" });
+  const summary = { hits: results.filter((x) => x.hit).length, phones: phones.length, credits: results.reduce((s, x) => s + x.credits, 0) };
+  await update("skip_runs", { run_id: `eq.${run_id}` }, { ...summary, ok: true, finished_at: new Date().toISOString(), sample: { raw_count: recs.length } });
+  return { ok: true, ready: true, run_id, ...summary };
+}
