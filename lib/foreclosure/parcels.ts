@@ -105,7 +105,7 @@ async function stCharles(p: P): Promise<Resolution> {
   steps.push({ filter: where, count: rows.length });
   const c = rows.filter((r) => subAgrees(p.subdivision, r.Subdivision));
   steps.push({ filter: `subdivision agrees with "${p.subdivision}"`, count: c.length });
-  const cands = c.map((r): Candidate => ({ jurisdiction: "29183", parcel_ns: "stc_parcel_id", parcel_id: String(r.Parcel_ID), alt_ids: { account: String(r.Account ?? "") },
+  const cands = c.map((r): Candidate => ({ jurisdiction: "29183", parcel_ns: "stc_parcel_id", parcel_id: String(r.Parcel_ID), alt_ids: { account: String(r.Account ?? ""), city: String(r.Municipality ?? "") },
     situs: [r.SiteAddress, r.SitusZip].filter(Boolean).join(", ").replace(/\s+,/g, ",") || null, situs_zip: r.SitusZip ? String(r.SitusZip) : null, owner_names: splitOwners(r.Owner), owner_mailing: r.MailingAddress ?? null,
     legal: r.Legal ?? null, subdivision: r.Subdivision ?? null, prop_type: r.PropType ?? null, market_value: r.TotalMarketValue ?? null, assessed_value: r.ResidentialAssessedValue ?? null,
     value_year: null, source_url: url, source_vintage: r.Date ? `county open data, updated ${new Date(r.Date).toISOString().slice(0, 10)}` : "county open data",
@@ -128,7 +128,7 @@ async function stLouisCounty(p: P): Promise<Resolution> {
   let c = rows.filter((r) => subAgrees(p.subdivision, r.SUBDIVISIO));
   steps.push({ filter: `subdivision agrees with "${p.subdivision}"`, count: c.length });
   if (p.block && c.length > 1) { const c2 = c.filter((r) => up(r.BLOCKNUM) === up(p.block) || up(r.LEGAL).includes(`BLOCK ${up(p.block)}`)); if (c2.length) c = c2; steps.push({ filter: `block ${p.block}`, count: c.length }); }
-  const cands = c.map((r): Candidate => ({ jurisdiction: "29189", parcel_ns: "stl_county_locator", parcel_id: String(r.LOCATOR), alt_ids: { parent_locator: String(r.PARENT_LOC ?? "") },
+  const cands = c.map((r): Candidate => ({ jurisdiction: "29189", parcel_ns: "stl_county_locator", parcel_id: String(r.LOCATOR), alt_ids: { parent_locator: String(r.PARENT_LOC ?? ""), city: String(r.MUNICIPALI ?? "") },
     situs: [r.PROP_ADD, r.PROP_ZIP].filter(Boolean).join(", ") || null, situs_zip: r.PROP_ZIP ? String(r.PROP_ZIP) : null, owner_names: splitOwners(r.OWNER_NAME),
     owner_mailing: [r.OWN_ADD, r.OWN_CITY, r.OWN_STATE, r.OWN_ZIP].filter(Boolean).join(", ") || null, legal: up(r.LEGAL) || null, subdivision: r.SUBDIVISIO ?? null,
     prop_type: r.LUCODE ?? r.PROPCLASS ?? null, market_value: r.TOTAPVAL ?? null, assessed_value: r.TOTASSMT ?? null, value_year: r.TAXYR ? String(r.TAXYR) : null,
