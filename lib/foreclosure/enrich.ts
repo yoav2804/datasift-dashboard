@@ -32,14 +32,15 @@ async function effect<T>(key: string, case_id: number, kind: string, request: an
 // situs city for the trace request (property city, not the owner's mailing city)
 function situsParts(c: any, p: any) {
   const raw = p.raw_situs || p.situs || "";
-  const street = raw.split(",")[0].trim();
+  const street = raw.split(",")[0].replace(/\s+/g, " ").trim().replace(/\bAV$/i, "AVE").replace(/\bBL$/i, "BLVD");
   let city = "";
   if (c.jurisdiction === "29510") city = "Saint Louis";
   else if (c.jurisdiction === "29183") city = String(p.alt_city || "").replace(/^(City|Town|Village) of\s+/i, "");
   else city = String(p.alt_city || "");
   if (!city || /UNINC/i.test(city)) {
-    const m = String(p.owner_mailing || "").toUpperCase();
-    if (m.startsWith(up(street))) city = m.split(",")[1]?.replace(/\b(MO|MISSOURI)\b/, "").trim() || "";
+    city = "";
+    const m = String(p.owner_mailing || "").toUpperCase();   // owner-occupied: the mailing city is the postal city of the situs
+    if (m.startsWith(up(street).split(" ").slice(0, 2).join(" ")) || (p.situs_zip && m.includes(String(p.situs_zip)))) city = m.split(",")[1]?.replace(/\b(MO|MISSOURI)\b/, "").replace(/\d+/g, "").trim() || "";
   }
   return { street: title(street), city: title(city || (c.jurisdiction === "29183" ? "Saint Charles" : "Saint Louis")), zip: p.situs_zip || "" };
 }
