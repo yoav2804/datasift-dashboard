@@ -1,57 +1,83 @@
 import Nav from "../nav";
 import { select } from "@/lib/sb";
 import { pickQueue, CREDITS_PER_HIT } from "@/lib/skiptrace";
+import { readyForTextivo } from "@/lib/ready";
 import RunButtons from "./run";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-// Skip trace: city records -> owner phones. Step 3 of the intake (dedupe -> clean list -> skip trace -> approval -> Textivo).
-// Nothing on this page sends anything to Textivo.
+// The whole city pipeline on one page: city records -> clean -> dedupe vs our data -> owner trace -> ready for Textivo.
+// Nothing here sends anything to Textivo; the last step is a CSV download for approval.
 const MUNI = "stl-hazelwood", LIMIT = 10;
-const yes = (v: any) => (v === true ? "yes" : v === false ? "no" : "–");
+const n = (v: any) => (v ?? 0).toLocaleString();
 const fmt = (p: string) => p.replace(/^\+1(\d{3})(\d{3})(\d{4})$/, "($1) $2-$3");
-const textable = (p: any) => /mobile|wireless|cell/i.test(p.phone_type || "") && p.dnc === false && p.tcpa !== true && p.litigator !== true && p.deceased !== true;
+const title = (s: string) => s.toLowerCase().replace(/\b([a-z])/g, (m) => m.toUpperCase());
+
+function Step({ k, label, value, sub, on }: { k: number; label: string; value: any; sub?: string; on?: boolean }) {
+  return (<div className="stat" style={on ? { borderColor: "var(--accent)" } : {}}>
+    <div className="muted" style={{ marginTop: 0 }}>Step {k} · {label}</div>
+    <div className="big">{value}</div>{sub && <div className="muted">{sub}</div>}</div>);
+}
 
 export default async function SkipTrace() {
-  const [q, runs, results, phones] = await Promise.all([
+  const [files, status, qual, matched, results, q, ready] = await Promise.all([
+    select("muni_files", { muni_id: `eq.${MUNI}`, order: "period_month.asc" }),
+    select("muni_property_status", { muni_id: `eq.${MUNI}`, select: "address_norm" }),
+    select("muni_qualifying", { muni_id: `eq.${MUNI}`, select: "address_norm" }),
+    select("muni_matched", { muni_id: `eq.${MUNI}`, select: "address_norm" }),
+    select("skip_results", { muni_id: `eq.${MUNI}`, select: "provider,address_norm,hit" }),
     pickQueue(MUNI, LIMIT),
-    select("skip_runs", { order: "started_at.desc", limit: "10" }),
-    select("skip_results", { muni_id: `eq.${MUNI}`, order: "traced_at.desc" }),
-    select("skip_phones", { muni_id: `eq.${MUNI}`, order: "address_norm.asc,rank.asc.nullslast" })]);
-  const byAddr = new Map<string, any[]>();
-  for (const p of phones) byAddr.set(p.address_norm, [...(byAddr.get(p.address_norm) || []), p]);
-  const ready = new Set(phones.filter(textable).map((p: any) => p.address_norm));
+    readyForTextivo(MUNI)]);
+  const records = files.reduce((s: number, f: any) => s + (f.row_count || 0), 0);
+  const inSystem = new Set(matched.map((m: any) => m.address_norm)).size;
+  const traced = new Set(results.map((r: any) => r.address_norm));
+  const found = new Set(results.filter((r: any) => r.hit).map((r: any) => r.address_norm));
+  const phones = ready.rows.reduce((s, r) => s + r.phones.length, 0);
+  const months = files.map((f: any) => String(f.period_month).slice(0, 7)).join(", ");
+
   return (<main><Nav on="Skip trace" />
-    <h1>Skip trace · Hazelwood (test)</h1>
-    <p className="sub">Tracerfy instant lookup. {q.remaining.toLocaleString()} Hazelwood properties still waiting. {CREDITS_PER_HIT} credits per hit, 0 per miss.</p>
+    <h1>Hazelwood · from city records to Textivo</h1>
+    <p className="sub">Code-violation reports from the City of Hazelwood ({months}). Each step only passes on what the next step needs.</p>
+
     <div className="grid">
-      <div className="stat"><div className="big">{results.length}</div><div className="muted">properties traced</div></div>
-      <div className="stat"><div className="big">{results.filter((r: any) => r.hit).length}</div><div className="muted">owner found</div></div>
-      <div className="stat"><div className="big">{phones.length}</div><div className="muted">phones</div></div>
-      <div className="stat"><div className="big">{ready.size}</div><div className="muted">properties with a textable mobile</div></div>
+      <Step k={1} label="City records received" value={n(records)} sub={`${files.length} monthly reports`} />
+      <Step k={2} label="Unique properties" value={n(status.length)} sub={`${n(qual.length)} still open, cited or condemned`} />
+      <Step k={3} label="Already in our system" value={n(inSystem)} sub="not traced again" />
+      <Step k={4} label="Skip-trace queue" value={n(qual.length - inSystem)} sub={`${n(traced.size)} traced · ${n(q.remaining)} waiting`} />
+      <Step k={5} label="Owner found" value={n(found.size)} sub={`of ${n(traced.size)} traced`} />
+      <Step k={6} label="Ready for Textivo" value={n(ready.rows.length)} sub={`${phones} clean owner mobiles`} on />
     </div>
 
-    <div className="week">Next {q.items.length} to trace <span className="muted">condemned first, then cited, then most recent</span></div>
+    <div className="week">Step 6 · Ready for your approval <span className="muted">owner's mobiles only, not on DNC, no litigator flag, max 3 per owner</span></div>
+    <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 10 }}>
+      <a className="btn primary" href={`/api/skip-trace/export?muni=${MUNI}`}>Download list for Textivo ({phones} numbers)</a></div>
+    <div className="tablewrap"><table><thead><tr><th>Property</th><th>City record</th><th>Owner</th><th>Owner lives at</th><th>Mobiles</th><th>Found by</th></tr></thead><tbody>
+      {ready.rows.length === 0 && <tr><td colSpan={6} className="muted">Nothing ready yet.</td></tr>}
+      {ready.rows.map((r) => <tr key={r.address_norm}>
+        <td><b>{title(r.address_norm)}</b></td>
+        <td>{r.why}<div className="muted">{r.status} · {r.last_seen}</div></td>
+        <td>{r.owner}{r.absentee && <div className="muted">absentee owner</div>}</td>
+        <td>{r.mailing || "–"}</td>
+        <td>{r.phones.map((p) => <div key={p.phone}>{fmt(p.phone)} <span className="muted">{p.carrier?.split(" ")[0]}</span></div>)}</td>
+        <td>{r.method}</td></tr>)}
+    </tbody></table></div>
+
+    {ready.notReady.length > 0 && <>
+      <div className="week">Traced but not sendable <span className="muted">kept in the system; next step is county ownership records</span></div>
+      <div className="tablewrap"><table><thead><tr><th>Property</th><th>Why</th></tr></thead><tbody>
+        {ready.notReady.map((r) => <tr key={r.address_norm}><td>{title(r.address_norm)}</td><td>{r.reason}</td></tr>)}
+      </tbody></table></div></>}
+
+    <div className="week">Step 5 · Next {q.items.length} to trace <span className="muted">condemned first, then cited, then most recent</span></div>
     <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 10 }}><RunButtons muni={MUNI} limit={q.items.length} maxCredits={q.items.length * CREDITS_PER_HIT} /></div>
     <div className="tablewrap"><table><thead><tr><th>Address</th><th>Status</th><th>Last seen</th><th>Why</th></tr></thead><tbody>
-      {q.items.map((i: any) => <tr key={i.address_norm}><td>{i.request.address}, {i.request.city}</td><td>{i.latest_status}</td><td>{i.last_seen}</td>
+      {q.items.map((i: any) => <tr key={i.address_norm}><td>{i.request.address}</td><td>{i.latest_status}</td><td>{i.last_seen}</td>
         <td>{i.is_condemned ? "Condemned" : i.has_citation ? "Citation" : (i.violation_types || []).slice(0, 2).join(", ")}</td></tr>)}
     </tbody></table></div>
 
-    <div className="week">Results <span className="muted">a phone is textable when it is a mobile, not on DNC, no TCPA / litigator flag, person not deceased</span></div>
-    <div className="tablewrap"><table><thead><tr><th>Property</th><th>Found</th><th>Person</th><th>Phone</th><th>Type</th><th>DNC</th><th>Litigator</th><th>Textable</th></tr></thead><tbody>
-      {results.length === 0 && <tr><td colSpan={8} className="muted">Nothing traced yet.</td></tr>}
-      {results.flatMap((r: any) => { const ps = byAddr.get(r.address_norm) || [];
-        if (!ps.length) return [<tr key={r.address_norm}><td>{r.request?.address}</td><td>{r.hit ? "yes" : "no"}</td><td colSpan={6} className="muted">no phones</td></tr>];
-        return ps.map((p: any, k: number) => <tr key={r.address_norm + p.phone}><td>{k === 0 ? r.request?.address : ""}</td><td>{k === 0 ? "yes" : ""}</td>
-          <td>{p.person_name}{p.owner ? " (owner)" : ""}</td><td>{fmt(p.phone)}</td><td>{p.phone_type || "–"}</td><td>{yes(p.dnc)}</td><td>{yes(p.litigator)}</td>
-          <td>{textable(p) ? <b>yes</b> : "no"}</td></tr>); })}
-    </tbody></table></div>
-
-    <div className="week">Runs</div>
-    <div className="tablewrap"><table><thead><tr><th>When</th><th>Mode</th><th>Sent</th><th>Found</th><th>Phones</th><th>Credits</th><th>Result</th></tr></thead><tbody>
-      {runs.map((r: any) => <tr key={r.run_id}><td>{String(r.started_at).slice(0, 16).replace("T", " ")}</td><td>{r.sandbox ? "sandbox" : "live"}</td>
-        <td>{r.items ?? "–"}</td><td>{r.hits ?? "–"}</td><td>{r.phones ?? "–"}</td><td>{r.credits ?? "–"}</td><td>{r.ok ? "ok" : r.error || "running"}</td></tr>)}
+    <div className="week">Step 1 · Reports received</div>
+    <div className="tablewrap"><table><thead><tr><th>Month</th><th>File</th><th>Rows</th><th>Properties</th><th>Received</th></tr></thead><tbody>
+      {files.map((f: any) => <tr key={f.file_id}><td>{String(f.period_month).slice(0, 7)}</td><td>{f.filename}</td><td>{n(f.row_count)}</td><td>{n(f.address_count)}</td><td>{String(f.received_at).slice(0, 10)}</td></tr>)}
     </tbody></table></div>
   </main>);
 }

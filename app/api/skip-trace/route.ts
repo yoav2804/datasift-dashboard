@@ -17,7 +17,12 @@ export async function POST(req: Request) {
   const b = await req.json().catch(() => ({}));
   try {
     // {mode:"advanced", muni, addresses:[address_norm...]} submits an owner trace; {mode:"collect", run_id} saves its results
-    if (b.mode === "advanced") return NextResponse.json(await submitAdvanced(String(b.muni || "stl-hazelwood"), (b.addresses || []).map(String)));
+    if (b.mode === "advanced") {
+      const muni = String(b.muni || "stl-hazelwood");
+      const addresses = Array.isArray(b.addresses) && b.addresses.length ? b.addresses.map(String)
+        : (await pickQueue(muni, Math.min(100, Number(b.limit || 10)))).items.map((i: any) => i.address_norm);
+      return NextResponse.json(await submitAdvanced(muni, addresses));
+    }
     if (b.mode === "collect") return NextResponse.json(await collectAdvanced(Number(b.run_id)));
     return NextResponse.json(await runSkipTrace(String(b.muni || "stl-hazelwood"), Number(b.limit || 10), b.sandbox !== false)); }
   catch (e: any) { return NextResponse.json({ ok: false, error: e.message }, { status: 500 }); }
