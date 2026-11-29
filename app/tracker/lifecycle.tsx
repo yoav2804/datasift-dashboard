@@ -34,7 +34,7 @@ export default async function Lifecycle({ by }: { by: By }) {
       <b> Imported</b> = the number is on a GHL contact created after the export. <b>Waiting</b> = no number from that file is in GHL yet. <b>Missing</b> = the file was imported but this number never showed up (rejected or skipped; GHL doesn't report the reason).
       Messaging comes from GHL's own message records, one result per property (we send one message per property, to the primary number): delivered if any message got through,
       otherwise why it failed. <b>Bad number</b> is a data problem and counts against the list's quality; <b>carrier blocked</b>, <b>platform limit</b> and pending are operational and don't.
-      <b>Waiting for outreach</b> = imported but not messaged yet: pending, never counted as failed or as a non-responder; rates use only properties actually messaged. Opted out = the GHL contact is DND.
+      <b>Waiting for outreach</b> = imported but not messaged yet: pending, never counted as failed or as a non-responder; rates use only properties actually messaged. Opted out = the GHL contact is DND, or the number replied STOP (or a legal threat) in Textivo.
       Contacted, replies, wrong numbers and leads count doors from the GHL pipeline.</p>
     <p>{BYS.map(([b, l]) => <a key={b} href={`/tracker?by=${b}`} className={`tag ${b === by ? "ok" : ""}`}>{l}</a>)}</p>
     <div className="tablewrap"><table><thead>

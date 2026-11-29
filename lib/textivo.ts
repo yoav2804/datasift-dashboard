@@ -66,8 +66,10 @@ export async function syncTextivo() {
     counts.pipelines = await store("pipeline", await all(k, "/pipelines"));
     counts.opportunities = await store("opportunity", await all(k, "/opportunities"));
 
-    await update("textivo_sync_runs", { run_id: `eq.${run.run_id}` }, { finished_at: new Date().toISOString(), ok: true, counts });
-    return { run_id: run.run_id, counts, since: since || "all" };
+    // feed the Tracker: messages, confirmed imports, results and opt-outs (only numbers we exported)
+    const tracker = await rpc("refresh_textivo");
+    await update("textivo_sync_runs", { run_id: `eq.${run.run_id}` }, { finished_at: new Date().toISOString(), ok: true, counts: { ...counts, tracker } });
+    return { run_id: run.run_id, counts, tracker, since: since || "all" };
   } catch (e: any) {
     await update("textivo_sync_runs", { run_id: `eq.${run.run_id}` }, { finished_at: new Date().toISOString(), ok: false, counts, error: String(e.message).slice(0, 1000) });
     throw e;
