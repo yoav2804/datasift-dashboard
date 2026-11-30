@@ -32,11 +32,11 @@ function sendApproved_() {
   var r = call_('get', '/api/cities/outbox');
   (r.items || []).forEach(function (it) {
     try {
-      var sent = null, me = Session.getActiveUser().getEmail().replace(/\./g, '').toLowerCase();
+      var sent = null, me = Session.getActiveUser().getEmail().toLowerCase().split('@')[0].split('.').join('');
       var t = it.thread_id ? GmailApp.getThreadById(it.thread_id) : null;
       var last = t ? t.getMessages().pop() : null;
-      var lastFrom = last ? (last.getFrom().match(/[^<\s]+@[^>\s]+/) || [''])[0].replace(/\./g, '').toLowerCase() : '';
-      if (last && lastFrom && lastFrom.indexOf(me.split('@')[0]) < 0) {
+      var lastFrom = last ? last.getFrom().toLowerCase().split('.').join('') : '';
+      if (last && lastFrom && lastFrom.indexOf(me) < 0) {
         sent = last.createDraftReply(it.body).send().getId();          // the office wrote last: reply in the thread
       } else {
         GmailApp.sendEmail(it.to_addrs, it.subject, it.body);           // we wrote last: write to the office again (same subject)
