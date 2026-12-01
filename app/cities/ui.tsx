@@ -44,7 +44,15 @@ export function Pull({ m, from, to, open }: { m: any; from: string; to: string; 
     {open && <button disabled={busy} className="mini go"
       onClick={() => { const r = window.prompt(`${m.name}: how many records came in? (0 = nothing this period, empty = not counted yet)`, ""); if (r !== null) go({ action: "pull_received", muni_id: m.muni_id, records: r }); }}>✅ Received</button>}
     {m.channel === "website" && <button disabled={busy} className="mini go" onClick={async () => { setBusy(true); const r = await fetch("/api/cities/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "pull_website", muni_id: m.muni_id }) }).then((x) => x.json()); setBusy(false); window.alert(r.ok ? (r.manual ? "This city blocks automatic downloads. Opening its report page: download the new month and use ⬆ Upload report." : r.loaded?.length ? "Loaded: " + r.loaded.map((l: any) => `${l.month} (${l.rows} rows)`).join(", ") : "Nothing new on the website yet.") : "Error: " + r.error); if (r.manual) window.open(r.url, "_blank"); else location.reload(); }}>⬇ Pull from website</button>}
-    {m.channel === "website" && <label className="mini go" style={{ cursor: "pointer" }} title="Downloaded the monthly PDF yourself? Upload it here and the system reads it">⬆ Upload report
+    {["website", "portal"].includes(m.channel) && <Upload m={m} />}
+    {m.portal_url && <button disabled={busy} className="mini" onClick={() => go({ action: "portal_checked", muni_id: m.muni_id })}>👀 Checked portal</button>}
+  </div>;
+}
+
+// Upload a report the city released (website download or a portal release). The system reads it and closes the open pull.
+export function Upload({ m, label = "⬆ Upload report" }: { m: any; label?: string }) {
+  const [busy, setBusy] = useState(false);
+  return busy ? <span className="mini">reading…</span> : <label className="mini go" style={{ cursor: "pointer" }} title="Downloaded the monthly PDF yourself? Upload it here and the system reads it">{label}
       <input type="file" accept="application/pdf" multiple style={{ display: "none" }} onChange={async (e) => {
         const files = Array.from(e.target.files || []); if (!files.length) return; setBusy(true); const out: string[] = [];
         for (const f of files) {
@@ -55,7 +63,14 @@ export function Pull({ m, from, to, open }: { m: any; from: string; to: string; 
           out.push(r.ok ? (r.loaded?.length ? r.loaded.map((l: any) => `${l.month}: ${l.rows} rows${l.note ? " (" + l.note + ")" : ""}`).join(", ") : `${month}: already loaded`) : `${month}: error ${r.error}`);
         }
         setBusy(false); window.alert(out.join("\n") || "Nothing uploaded."); location.reload();
-      }} /></label>}
-    {m.portal_url && <button disabled={busy} className="mini" onClick={() => go({ action: "portal_checked", muni_id: m.muni_id })}>👀 Checked portal</button>}
-  </div>;
+      }} /></label>;
+}
+
+// The request text for a portal city, ready to paste into its form, plus the link to open the portal.
+export function CopyRequest({ subject, body, url }: { subject: string; body: string; url: string }) {
+  const [done, setDone] = useState(false);
+  return <span style={{ display: "inline-flex", gap: 6 }}>
+    <button className="mini go" onClick={async () => { await navigator.clipboard.writeText(body); setDone(true); window.open(url, "_blank"); }}>{done ? "✅ copied, portal opened" : "📋 Copy request + open portal"}</button>
+    <details style={{ display: "inline" }}><summary className="muted" style={{ cursor: "pointer" }}>see text</summary><div className="muted" style={{ fontSize: 12 }}><b>{subject}</b></div><pre style={{ whiteSpace: "pre-wrap", fontSize: 12, maxWidth: 640 }}>{body}</pre></details>
+  </span>;
 }
