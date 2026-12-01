@@ -18,9 +18,9 @@ const blank = (): Row => ({ sent: new Set(), ev: Object.fromEntries(STEPS.map((s
 const per = (doors: number, hits: number) => (hits ? Math.round(doors / hits).toLocaleString() : "–");
 const pct = (a: number, b: number) => (b ? `${((a / b) * 100).toFixed(1)}%` : "–");
 
-function Table({ title, rows, label, extra }: { title: string; rows: [string, Row][]; label: string; extra?: (k: string) => any }) {
+function Table({ title, rows, label, extra, extraLabel = "DataSift doors/deal" }: { title: string; rows: [string, Row][]; label: string; extra?: (k: string) => any; extraLabel?: string }) {
   return (<><h2>{title}</h2>
-    <div className="tablewrap"><table><thead><tr><th>{label}</th>{extra && <th>DataSift doors/deal</th>}<th>Sent to GHL</th><th>Texted</th><th>Replied</th><th>Leads</th>
+    <div className="tablewrap"><table><thead><tr><th>{label}</th>{extra && <th>{extraLabel}</th>}<th>Sent to GHL</th><th>Texted</th><th>Replied</th><th>Leads</th>
       <th>Leads per 100 texted</th><th>Doors per lead</th><th>Contracts</th><th>Doors per contract</th><th>Closed</th><th>Doors per deal</th><th>Wrong #</th><th>Wrong # % of texted</th><th>Opt outs</th></tr></thead><tbody>
       {rows.map(([k, r]) => { const t = r.ev.contacted.size, q = r.ev.qualified.size;
         return (<tr key={k}><td>{k}{t > 0 && t < 300 && <span className="tag warn" style={{ marginLeft: 6 }}>small sample</span>}</td>{extra && <td>{extra(k)}</td>}
@@ -41,7 +41,7 @@ export default async function Tracker({ searchParams }: { searchParams: { by?: s
   // where each pull came from and who skip traced it
   const srcName = new Map(sources.map((s: any) => [s.source_id, s.name]));
   const pullProv = new Map(ups.map((u: any) => [u.pull_id, u.skip_trace_provider || "Unknown"]));
-  const pullSrc = new Map(ups.map((u: any) => [u.pull_id, srcName.get(u.original_source_id) || u.original_source_id || "Unknown"]));
+  const pullSrc = new Map(ups.map((u: any) => [u.pull_id, u.original_source_id ? `${u.original_source_id} · ${srcName.get(u.original_source_id) || ""}` : "Unknown"]));
   const srcRow = new Map(sources.map((s: any) => [s.source_id, s]));
   const originOfUpload = (u: any): Origin => originOf(srcRow.get(u?.original_source_id) || { source_id: u?.original_source_id });
   const pullOrigin = new Map<string, Origin>(ups.map((u: any) => [u.pull_id, originOfUpload(u)]));
@@ -63,18 +63,18 @@ export default async function Tracker({ searchParams }: { searchParams: { by?: s
   // primary attribution: the first pull that exported the property
   const firstPull = new Map<string, string>();
   for (const e of exported) { const pl = bPull.get(e.batch_id); if (pl && !firstPull.has(e.property_id)) firstPull.set(e.property_id, pl as string); }
-  const all = blank(), byM = new Map<string, Row>(), byL = new Map<string, Row>(), byZ = new Map<string, Row>(), byP = new Map<string, Row>(), byS = new Map<string, Row>(), byO = new Map<string, Row>();
+  const all = blank(), byM = new Map<string, Row>(), byL = new Map<string, Row>(), byZ = new Map<string, Row>(), byP = new Map<string, Row>(), byS = new Map<string, Row>(), byO = new Map<string, Row>(), byI = new Map<string, Row>();
   const keys = (pid: string, pullId?: string) => {
     const pl = pullId || firstPull.get(pid) || "";
     const p = prop.get(pid) || {}; const t: any = tk.get(pl) || {}; const pr: any = pf.get(t.profile_id);
     const m = mk.get(p.market_fips) || "Other";
     const z = zinfo.get(`${p.market_fips}|${p.zip}`);
-    return { m, o: (pullOrigin.get(pl) as string) || "provider", sp: (pullProv.get(pl) as string) || "Unknown", so: (pullSrc.get(pl) as string) || "Unknown", l: pr ? `${pr.name} (${marketShort(pr.market_fips)})` : "Test / no list", z: `${p.zip || "?"} · ${marketShort(p.market_fips)}${z ? ` · group ${z.zip_group}` : ""}` };
+    return { m, o: (pullOrigin.get(pl) as string) || "provider", sp: (pullProv.get(pl) as string) || "Unknown", so: (pullSrc.get(pl) as string) || "Unknown", l: pr ? `${pr.name} (${marketShort(pr.market_fips)})` : "Test / no list", i: pl || "No list ID", z: `${p.zip || "?"} · ${marketShort(p.market_fips)}${z ? ` · group ${z.zip_group}` : ""}` };
   };
   const get = (map: Map<string, Row>, k: string) => { if (!map.has(k)) map.set(k, blank()); return map.get(k)!; };
-  for (const e of exported) { const k = keys(e.property_id); for (const r of [all, get(byM, k.m), get(byL, k.l), get(byZ, k.z), get(byP, k.sp), get(byS, k.so), get(byO, k.o)]) r.sent.add(e.property_id); }
+  for (const e of exported) { const k = keys(e.property_id); for (const r of [all, get(byM, k.m), get(byL, k.l), get(byZ, k.z), get(byP, k.sp), get(byS, k.so), get(byO, k.o), get(byI, k.i)]) r.sent.add(e.property_id); }
   for (const o of outcomes) { if (!o.property_id || !STEPS.includes(o.event)) continue; const k = keys(o.property_id, o.pull_id);
-    for (const r of [all, get(byM, k.m), get(byL, k.l), get(byZ, k.z), get(byP, k.sp), get(byS, k.so), get(byO, k.o)]) r.ev[o.event].add(o.property_id); }
+    for (const r of [all, get(byM, k.m), get(byL, k.l), get(byZ, k.z), get(byP, k.sp), get(byS, k.so), get(byO, k.o), get(byI, k.i)]) r.ev[o.event].add(o.property_id); }
   // data mix: how much of our data comes from providers, cities, county offices and courts
   const mix = new Map<Origin, { uploads: number; props: number }>(ORIGINS.map((o) => [o.key, { uploads: 0, props: 0 }]));
   for (const u of ups as any[]) { const c = mix.get(originOfUpload(u))!; c.uploads++; c.props += u.report?.unique_properties || 0; }
@@ -136,7 +136,8 @@ export default async function Tracker({ searchParams }: { searchParams: { by?: s
     <RecyclingTable rows={Array.from(recycling.values()).sort((x, y) => x.nextDate.localeCompare(y.nextDate))} names={recNames} />
     <ZipCoverage />
     <Table title="By market" rows={sort(byM)} label="Market" />
-    <Table title="By original source" rows={sort(byS)} label="Where the list came from" />
+    <Table title="By original source" rows={sort(byS)} label="Source ID · where the list came from (CITY_… = a city)" />
+    <Table title="By list ID" rows={sort(byI)} label="List ID (pull)" extra={(k) => pullSrc.get(k) || ""} extraLabel="Source" />
     <Table title="By list" rows={sort(byL)} label="List" extra={(k) => dsByList.get(k) ?? ""} />
     <Table title="By ZIP" rows={sort(byZ)} label="ZIP" />
   </>);
