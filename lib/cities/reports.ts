@@ -46,30 +46,63 @@ export function parseCodeViolationTable(buf: Buffer): Row[] {
   });
 }
 
+// Overland: "Code Compliance Report" (Crystal/DevExpress). One case per line: EN##-#### | address (+ parcel locator under it) |
+// category | date filed | status (OPEN - ... / CLOSED - ...) | next action | next action date | date closed.
+export function parseOverlandTable(buf: Buffer): Row[] {
+  const runs = pdfRuns(buf).filter((r) => r.s.trim());
+  const rows: any[] = []; let cur: any = null;
+  for (const r of runs) {
+    const s = r.s.trim();
+    if (/^EN\d{2}-\d{3,5}$/.test(s) && r.x < 80) { cur = { y: r.y, case_no: s, address: "", parcel: "", type: "", filed: "", status_raw: "" }; rows.push(cur); continue; }
+    if (!cur || r.y > cur.y + 2 || r.y < cur.y - 22) continue;
+    if (r.x >= 100 && r.x < 240) { if (/^\d{2}[A-Z]\d{6}$/.test(s)) cur.parcel = s; else if (Math.abs(r.y - cur.y) < 2) cur.address = (cur.address + " " + s).trim(); }
+    else if (r.x >= 240 && r.x < 350 && Math.abs(r.y - cur.y) < 2) cur.type = (cur.type + " " + s).trim();
+    else if (r.x >= 350 && r.x < 425 && DATE.test(s) && !cur.filed) cur.filed = s;
+    else if (r.x >= 425 && r.x < 530 && Math.abs(r.y - cur.y) < 2) cur.status_raw = (cur.status_raw + " " + s).trim();
+  }
+  return rows.filter((c) => c.address && c.filed).map((c, i) => {
+    const [m, d, y] = c.filed.split("/").map(Number);
+    const st = c.status_raw.toUpperCase();
+    const status = /CONDEMN/.test(st) ? "condemned" : /CITATION|SUMMONS|COURT/.test(st) ? "citation" : /^OPEN/.test(st) ? "fail" : /CLOSED|ABATED|COMPLIED|VOID/.test(st) ? "pass" : st.toLowerCase() || null;
+    return { source_row: i + 1, address_raw: c.address, address_norm: normAddr(c.address), date: `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`,
+      status, violation_type: c.type.replace(/^NA - /, ""), ward: null, parcel_id: c.parcel || null, case_no: c.case_no, status_raw: c.status_raw } as any;
+  });
+}
+
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-// Hazelwood: list the Code Violations PDFs on the Monthly Reports page, load the months we don't have.
-export async function pullWebsite(muniId: string, opts: { only?: string } = {}) {
-  const [m] = await select("municipalities", { muni_id: `eq.${muniId}`, select: "muni_id,name,source_id,portal_url,cadence_days" });
-  if (!m?.portal_url) throw new Error("no website for " + muniId);
-  const base = new URL(m.portal_url);
-  const html = await (await fetch(m.portal_url, { headers: { "user-agent": "Mozilla/5.0 TJ-Capital-DataManager" } })).text();
-  const links = Array.from(html.matchAll(/href="([^"]*DocumentCenter\/View\/\d+[^"]*)"[^>]*>\s*([^<]*?Code Violations[^<]*)</gi)).map((x) => ({ url: new URL(x[1], base).toString(), title: x[2].trim() }));
+// Cities whose monthly report is a public PDF. list = the page that links every month; title -> month; parser per layout.
+type Site = { list: (m: any) => string; link: RegExp; month: (title: string) => string | null; parse: (b: Buffer) => Row[]; parser: string };
+const monthName = (t: string) => { const x = t.match(/(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{4})/i); return x ? `${x[2]}-${String(MONTHS.findIndex((m) => m.toLowerCase() === x[1].toLowerCase()) + 1).padStart(2, "0")}` : null; };
+const SITES: Record<string, Site> = {
+  "stl-hazelwood": { list: (m) => m.portal_url, link: /href="([^"]*DocumentCenter\/View\/\d+[^"]*)"[^>]*>\s*([^<]*?Code Violations[^<]*)</gi, month: monthName, parse: parseCodeViolationTable, parser: "hz-web-1" },
+  "stl-overland": { list: () => "https://www.overlandmo.org/Search?searchPhrase=%22Code%20Compliance%22&perPage=50", link: /href="([^"]*DocumentCenter\/View\/\d+[^"]*)"[^>]*>\s*([^<]*?Code Compliance[^<]*)</gi,
+    month: (t) => { const x = t.match(/(20\d{2})-(\d{2})/); return x ? `${x[1]}-${x[2]}` : null; }, parse: parseOverlandTable, parser: "ov-web-1" },
+};
+
+export async function pullWebsite(muniId: string, opts: { only?: string; from?: string } = {}) {
+  const [m] = await select("municipalities", { muni_id: `eq.${muniId}`, select: "muni_id,name,source_id,portal_url,cadence_days,backfill_from" });
+  const site = SITES[muniId];
+  if (!site) throw new Error("no website reader for " + muniId);
+  const listUrl = site.list(m); const base = new URL(listUrl);
+  const html = await (await fetch(listUrl, { headers: { "user-agent": "Mozilla/5.0 TJ-Capital-DataManager" } })).text();
+  const seenUrl = new Set<string>();
+  const links = Array.from(html.matchAll(site.link)).map((x) => ({ url: new URL(x[1], base).toString(), title: x[2].replace(/\s+/g, " ").trim() })).filter((l) => !seenUrl.has(l.url.toLowerCase()) && seenUrl.add(l.url.toLowerCase()));
+  const from = opts.from || (m.backfill_from ? String(m.backfill_from).slice(0, 7) : "0000-00");
   const have = new Set((await select("muni_files", { muni_id: `eq.${muniId}`, select: "period_month" })).map((f: any) => String(f.period_month).slice(0, 7)));
   const done: any[] = [];
   for (const l of links) {
-    const t = l.title.match(/(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{4})/i);
-    if (!t) continue;
-    const ym = `${t[2]}-${String(MONTHS.findIndex((x) => x.toLowerCase() === t[1].toLowerCase()) + 1).padStart(2, "0")}`;
-    if (have.has(ym) || (opts.only && opts.only !== ym)) continue;
+    const ym = site.month(l.title);
+    if (!ym || ym < from || have.has(ym) || (opts.only && opts.only !== ym)) continue;
+    have.add(ym);
     const buf = Buffer.from(await (await fetch(l.url, { headers: { "user-agent": "Mozilla/5.0 TJ-Capital-DataManager" } })).arrayBuffer());
-    const rows = parseCodeViolationTable(buf);
+    const rows = site.parse(buf);
     if (!rows.length) { done.push({ month: ym, rows: 0, note: "no rows read" }); continue; }
     const fileId = `${muniId}-${ym}`, listId = `${m.source_id}-${ym}`, now = new Date().toISOString();
     const sc: Record<string, number> = {}; rows.forEach((r) => { sc[r.status || "?"] = (sc[r.status || "?"] || 0) + 1; });
     await upsert("muni_files", [{ file_id: fileId, muni_id: muniId, filename: l.title + ".pdf", sha256: createHash("sha256").update(buf).digest("hex"), gmail_message_id: l.url,
-      period_month: `${ym}-01`, received_at: now, parser_version: "hz-web-1", row_count: rows.length, address_count: new Set(rows.map((r) => r.address_norm)).size, status_counts: sc, loaded_at: now, list_id: listId }], { onConflict: "file_id" });
-    await upsert("muni_records", rows.map((r) => ({ file_id: fileId, muni_id: muniId, source_row: r.source_row, address_norm: r.address_norm, event_date: r.date, status: r.status, violation_type: r.violation_type, ward: r.ward })), { onConflict: "file_id,source_row" });
+      period_month: `${ym}-01`, received_at: now, parser_version: site.parser, row_count: rows.length, address_count: new Set(rows.map((r) => r.address_norm)).size, status_counts: sc, loaded_at: now, list_id: listId }], { onConflict: "file_id" });
+    await upsert("muni_records", rows.map((r) => ({ file_id: fileId, muni_id: muniId, source_row: r.source_row, address_norm: r.address_norm, event_date: r.date, status: r.status, violation_type: r.violation_type, ward: r.ward, parcel_id: (r as any).parcel_id ?? null })), { onConflict: "file_id,source_row" });
     const end = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7), 0)).toISOString().slice(0, 10);
     await upsert("muni_pulls", [{ list_id: listId, muni_id: muniId, period_from: `${ym}-01`, period_to: end, channel: "website", requested_at: now, received_at: now, status: "received", records: rows.length, file_id: fileId, note: l.url }], { onConflict: "list_id" });
     done.push({ month: ym, rows: rows.length, list_id: listId });
