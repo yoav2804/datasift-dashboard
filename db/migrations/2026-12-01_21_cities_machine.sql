@@ -96,3 +96,9 @@ insert into sources (source_id, name, kind, market_fips, notes) values ('COUNTY_
 update muni_pulls set list_id = replace(list_id,'CITY_COUNTY_COLLECTOR','COUNTY_STL_COLLECTOR') where muni_id='stl-county-collector' and list_id like 'CITY_COUNTY_COLLECTOR%';
 update municipalities set source_id = case muni_id when 'stl-county-collector' then 'COUNTY_STL_COLLECTOR' else 'COUNTY_STC_COLLECTOR' end where muni_id in ('stl-county-collector','stc-county-collector');
 commit;
+
+-- applied after review: Overland backfills from June; Berkeley's open portal request; the County's June request needs their signed form
+update municipalities set backfill_from='2026-06-01' where muni_id='stl-overland';
+insert into muni_pulls (list_id, muni_id, period_from, period_to, channel, requested_at, status, note)
+values ('CITY_BERKELEY-2026-10','stl-berkeley','2026-10-01','2026-10-31','portal','2026-11-26T19:44:00Z','requested','NextRequest #26-734') on conflict (list_id) do nothing;
+update muni_pulls set status='cancelled', note='County replied: sign and return their request form (Code Enforcement Public Information Request 26-0819). Not done yet.' where muni_id='stl-county-collector' and status='requested';
