@@ -63,10 +63,11 @@ export default async function Cities() {
     const next = free ? (m.next_pull_at || today) : null;
     const inDays = next ? Math.round((new Date(next + "T12:00:00Z").getTime() - Date.now()) / 864e5) : null;
     const portal = !!m.portal_url && ["portal", "web_form", "website"].includes(m.channel || "");
-    return { s, m, tier, ps, open, got, from: from > lastMonthEnd ? lastMonthStart : from, to: lastMonthEnd, next, inDays, portal, free };
+    const draft = s.pendingOutbox.find((o: any) => o.kind === "pull_request");
+    return { s, m, tier, ps, open, got, draft, from: from > lastMonthEnd ? lastMonthStart : from, to: lastMonthEnd, next, inDays, portal, free };
   }).sort((a, b) => ORDER.indexOf(a.tier) - ORDER.indexOf(b.tier) || (a.inDays ?? 999) - (b.inDays ?? 999) || weight(b.m) - weight(a.m));
 
-  const duePull = rows.filter((r) => r.free && !r.open && (r.inDays ?? 0) <= 0);
+  const duePull = rows.filter((r) => r.free && !r.open && ((r.inDays ?? 0) <= 0 || r.draft));
   const portalCheck = rows.filter((r) => r.portal && (r.open || ["portal", "top", "waiting_quote"].includes(r.tier)) && (daysFrom(r.m.portal_checked_at) ?? 99) >= 3);
   const waitingOpen = rows.filter((r) => r.open && (daysFrom(r.open.requested_at) ?? 0) >= 5);
   const withRecords = rows.filter((r) => r.got.some((p: any) => p.status === "received"));
@@ -98,7 +99,7 @@ export default async function Cities() {
 
     <h2 className="sec red">Today</h2>
     {duePull.length > 0 && <div className="band red"><h3>📥 Pulls due ({duePull.length})</h3><ul>
-      {duePull.map((r) => <li key={r.m.muni_id}><b>{r.m.name}</b> · {r.portal ? <a href={r.m.portal_url} target="_blank">{r.m.channel === "website" ? "download from their website" : "submit on their portal"}</a> : "send the request email"} for {fmt(r.from)} – {fmt(r.to)}
+      {duePull.map((r) => <li key={r.m.muni_id}><b>{r.m.name}</b> · {r.portal ? <a href={r.m.portal_url} target="_blank">{r.m.channel === "website" ? "download from their website" : "submit on their portal"}</a> : r.draft ? <a href="#followups">request written: approve it below</a> : "send the request email"} for {fmt(r.draft?.period_from || r.from)} – {fmt(r.draft?.period_to || r.to)}
         <span className="muted"> · {r.m.next_step}</span></li>)}</ul></div>}
     {portalCheck.length > 0 && <div className="band purple"><h3>🔗 Log in and check ({portalCheck.length})</h3><ul>
       {portalCheck.map((r) => <li key={r.m.muni_id}><a href={r.m.portal_url} target="_blank"><b>{r.m.name}</b></a> <span className="muted">{r.m.portal_checked_at ? `last checked ${daysFrom(r.m.portal_checked_at)} days ago` : "never checked"} · {r.m.next_step}</span></li>)}</ul></div>}
@@ -123,7 +124,7 @@ export default async function Cities() {
         <td>{r.got.length ? r.got.map((p: any) => <div key={p.list_id}><span className="lid">{p.list_id}</span> <span className="muted">{p.records ?? "?"}</span></div>) : <span className="muted">none yet</span>}</td>
         <td style={{ maxWidth: 360, fontSize: 13 }}>{r.m.answer_summary}{r.m.next_step ? <div style={{ marginTop: 4 }}><b>Next:</b> {r.m.next_step}</div> : null}
           {r.m.open_questions?.length ? <div className="muted">❓ {r.m.open_questions.join(" · ")}</div> : null}</td>
-        <td style={{ minWidth: 150 }}>{(r.free || r.portal || r.open) && <Pull m={r.m} from={r.from} to={r.to} open={!!r.open} />}<div style={{ marginTop: 6 }}><Profile m={r.m} /></div></td></tr>)}
+        <td style={{ minWidth: 150 }}>{r.draft && <div style={{ marginBottom: 6 }}><a href="#followups" className="t t-paid_decide">✋ request draft waiting</a></div>}{(r.free || r.portal || r.open) && !r.draft && <Pull m={r.m} from={r.from} to={r.to} open={!!r.open} />}<div style={{ marginTop: 6 }}><Profile m={r.m} /></div></td></tr>)}
     </tbody></table></div>
 
     <h2 className="sec">Pull log (every list ID)</h2>
