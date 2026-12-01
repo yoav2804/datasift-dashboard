@@ -129,6 +129,8 @@ export async function collectAdvanced(run_id: number) {
   if (!r.ok) throw new Error(`Tracerfy ${r.status}: ${text.slice(0, 300)}`);
   const recs: any[] = JSON.parse(text);
   if (!Array.isArray(recs)) return { ok: true, ready: false };
+  // Tracerfy can answer [] while a queue is still filling: an empty answer counts only after 15 minutes
+  if (!recs.length && Date.now() - new Date(run.started_at).getTime() < 15 * 60e3) return { ok: true, ready: false };
   const byKey = new Map<string, any[]>();
   for (const x of recs) byKey.set(streetKey(x.address), [...(byKey.get(streetKey(x.address)) || []), x]);
 
