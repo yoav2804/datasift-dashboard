@@ -24,6 +24,23 @@ export async function POST(req: Request) {
         if (patch.decision) patch.decided_at = now;
         await update("municipalities", { muni_id: `eq.${b.muni_id}` }, { ...patch, updated_at: now }); break;
       }
+      // the pull cycle: requested -> received; every pull is one list with its own ID
+      case "pull_requested": {
+        const [m] = await select("municipalities", { muni_id: `eq.${b.muni_id}`, select: "muni_id,source_id,channel" });
+        if (!m?.source_id) throw new Error("city has no source id");
+        const from = String(b.period_from), to = String(b.period_to);
+        await upsert("muni_pulls", [{ list_id: `${m.source_id}-${from.slice(0, 7)}`, muni_id: m.muni_id, period_from: from, period_to: to, channel: m.channel || "email", requested_at: now, status: "requested", note: b.note || null }], { onConflict: "list_id" });
+        await update("municipalities", { muni_id: `eq.${m.muni_id}` }, { last_requested_at: now, updated_at: now }); break;
+      }
+      case "pull_received": {
+        const [m] = await select("municipalities", { muni_id: `eq.${b.muni_id}`, select: "muni_id,cadence_days" });
+        const open = await select("muni_pulls", { muni_id: `eq.${b.muni_id}`, status: "eq.requested", order: "requested_at.desc", limit: "1" });
+        const records = b.records === "" || b.records == null ? null : Number(b.records);
+        if (open[0]) await update("muni_pulls", { list_id: `eq.${open[0].list_id}` }, { status: records === 0 ? "nothing" : "received", received_at: now, records });
+        const next = new Date(Date.now() + (m?.cadence_days || 60) * 864e5).toISOString().slice(0, 10);
+        await update("municipalities", { muni_id: `eq.${b.muni_id}` }, { last_received_at: now, next_pull_at: next, updated_at: now }); break;
+      }
+      case "portal_checked": await update("municipalities", { muni_id: `eq.${b.muni_id}` }, { portal_checked_at: now }); break;
       default: return NextResponse.json({ ok: false, error: "unknown action" }, { status: 400 });
     }
     return NextResponse.json({ ok: true });

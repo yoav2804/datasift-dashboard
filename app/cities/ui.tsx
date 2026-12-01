@@ -33,3 +33,16 @@ export function Profile({ m }: { m: any }) {
     <button className="primary" disabled={busy} style={{ marginTop: 8, padding: "6px 12px" }} onClick={async () => { setBusy(true); await act({ action: "profile", muni_id: m.muni_id, values: v }); setBusy(false); }}>Save profile</button>
   </details>;
 }
+
+// The pull cycle buttons on each city's row
+export function Pull({ m, from, to, open }: { m: any; from: string; to: string; open: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const go = async (body: any) => { setBusy(true); await act(body); setBusy(false); };
+  return <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+    {!open && <button disabled={busy} className="mini" title={`Records for ${from} to ${to}`}
+      onClick={() => { if (window.confirm(`Mark ${m.name} as requested for ${from} → ${to}?`)) go({ action: "pull_requested", muni_id: m.muni_id, period_from: from, period_to: to }); }}>✉️ Requested</button>}
+    {open && <button disabled={busy} className="mini go"
+      onClick={() => { const r = window.prompt(`${m.name}: how many records came in? (0 = nothing this period, empty = not counted yet)`, ""); if (r !== null) go({ action: "pull_received", muni_id: m.muni_id, records: r }); }}>✅ Received</button>}
+    {m.portal_url && <button disabled={busy} className="mini" onClick={() => go({ action: "portal_checked", muni_id: m.muni_id })}>👀 Checked portal</button>}
+  </div>;
+}

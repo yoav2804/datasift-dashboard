@@ -1,7 +1,7 @@
 import Nav from "../nav";
 import { select } from "@/lib/sb";
 import { cityStates, rules } from "@/lib/cities/followup";
-import { Act, Draft, Profile } from "./ui";
+import { Act, Draft, Profile, Pull } from "./ui";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
@@ -26,60 +26,124 @@ function tierOf(m: any, st: any) {
 }
 const uniq = (rows: any[], key = (r: any) => `${r.muni_id}|${r.address_norm}`) => { const c = new Map<string, Set<string>>(); for (const r of rows) { const s = c.get(r.muni_id) || new Set(); s.add(key(r)); c.set(r.muni_id, s); } return (id: string) => c.get(id)?.size || 0; };
 
+const TIER: Record<string, string> = { top: "⭐ Top · free + data", free_slow: "Free · small/slow", paid: "Paid · approved", paid_decide: "💲 Your decision", waiting_quote: "⏳ Waiting for them",
+  portal: "🔗 Portal only", no_bulk: "No bulk list", no_answer: "No answer yet", red: "Red line", none: "Not contacted" };
+const ORDER = ["top", "free_slow", "paid", "paid_decide", "waiting_quote", "portal", "no_answer", "no_bulk", "red"];
+const iso = (d: Date) => d.toISOString().slice(0, 10);
+const daysFrom = (s?: string | null) => (s ? Math.round((Date.now() - new Date(s).getTime()) / 864e5) : null);
+const fmt = (d: string) => new Date(d + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+
 export default async function Cities() {
-  const [states, R, zips, pst, qual, matched, queue, traced, textable, files] = await Promise.all([cityStates(), rules(), select("zip_priorities", { select: "zip,deals_6mo" }),
+  const [states, R, zips, pst, qual, matched, queue, traced, textable, files, pulls] = await Promise.all([cityStates(), rules(), select("zip_priorities", { select: "zip,deals_6mo" }),
     select("muni_property_status", { select: "muni_id,address_norm" }), select("muni_qualifying", { select: "muni_id,address_norm" }), select("muni_matched", { select: "muni_id,address_norm" }),
     select("muni_skip_queue", { select: "muni_id,address_norm" }), select("skip_results", { select: "muni_id,address_norm" }), select("skip_textable", { select: "muni_id,address_norm" }),
-    select("muni_files", { select: "muni_id,period_month,row_count,received_at", order: "period_month.asc" })]);
+    select("muni_files", { select: "muni_id,period_month,row_count,received_at,list_id", order: "period_month.asc" }), select("muni_pulls", { order: "period_from.desc" })]);
   const P = { all: uniq(pst), qual: uniq(qual), matched: uniq(matched), queue: uniq(queue), traced: uniq(traced), textable: uniq(textable) };
   const dataCities = Array.from(new Set(files.map((f: any) => f.muni_id))).map((id) => states.find((s) => s.m.muni_id === id)).filter(Boolean) as any[];
-  const readyToPull = states.filter((s) => ["top", "free_slow"].includes(tierOf(s.m, s)) && s.m.decision !== "red_line");
   const zipDeals = new Map<string, number>(zips.map((z: any) => [String(z.zip), Number(z.deals_6mo) || 0]));
   const weight = (m: any) => (m.zips || []).reduce((s: number, z: string) => s + (zipDeals.get(z) || 0), 0);
-  const contacted = states.filter((s) => s.firstOut);
   const decide = states.filter((s) => s.m.decision === "needs_approval");
   const unread = states.filter((s) => s.unread.length);
   const drafts = states.flatMap((s) => s.pendingOutbox.filter((o: any) => o.status === "draft").map((o: any) => ({ s, o })));
   const queued = states.flatMap((s) => s.pendingOutbox.filter((o: any) => o.status === "approved").map((o: any) => ({ s, o })));
   const call = states.filter((s) => s.state === "call");
-  const records = states.filter((s) => s.ms.some((x: any) => x.kind === "records"));
-  const waiting = states.filter((s) => s.state === "waiting");
   const lastSync = states.flatMap((s) => s.ms.map((x: any) => x.at)).sort().pop();
-  const tiers: [string, string, string][] = [["top", "Top: free and fast, real data", "Pull every 2 months (6 months back the first time)."], ["free_slow", "Free but slow or small", ""],
-    ["paid", "Paid, approved by you", ""], ["paid_decide", "Costs money: your decision", "Nothing is paid without your OK."], ["waiting_quote", "Answered, waiting for their estimate or data", ""],
-    ["portal", "Must use their portal or self-serve site", ""], ["no_bulk", "No bulk list (only per address / not kept)", "Candidates for the red line."],
-    ["no_answer", "No answer yet", "Follow-up after 5 days, call after 10."], ["red", "Below the red line", "Too expensive or too slow. Pulled only if you decide to."]];
+  const today = iso(new Date());
+  const now = new Date(); const lastMonthEnd = iso(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0)));
+  const lastMonthStart = lastMonthEnd.slice(0, 8) + "01";
+
+  // the machine: one row per city we work with
+  const rows = states.filter((s) => s.m.profile_tier || s.m.source_id).map((s) => {
+    const m = s.m, tier = tierOf(m, s), ps = pulls.filter((p: any) => p.muni_id === m.muni_id);
+    const open = ps.find((p: any) => p.status === "requested");
+    const got = ps.filter((p: any) => ["received", "nothing"].includes(p.status));
+    const lastTo = ps.map((p: any) => p.period_to).filter(Boolean).sort().pop();
+    const from = lastTo ? iso(new Date(new Date(lastTo + "T12:00:00Z").getTime() + 864e5)) : (m.backfill_from || lastMonthStart);
+    const free = ["top", "free_slow", "paid"].includes(tier);
+    const next = free ? (m.next_pull_at || today) : null;
+    const inDays = next ? Math.round((new Date(next + "T12:00:00Z").getTime() - Date.now()) / 864e5) : null;
+    const portal = !!m.portal_url && ["portal", "web_form", "website"].includes(m.channel || "");
+    return { s, m, tier, ps, open, got, from: from > lastMonthEnd ? lastMonthStart : from, to: lastMonthEnd, next, inDays, portal, free };
+  }).sort((a, b) => ORDER.indexOf(a.tier) - ORDER.indexOf(b.tier) || (a.inDays ?? 999) - (b.inDays ?? 999) || weight(b.m) - weight(a.m));
+
+  const duePull = rows.filter((r) => r.free && !r.open && (r.inDays ?? 0) <= 0);
+  const portalCheck = rows.filter((r) => r.portal && (r.open || ["portal", "top", "waiting_quote"].includes(r.tier)) && (daysFrom(r.m.portal_checked_at) ?? 99) >= 3);
+  const waitingOpen = rows.filter((r) => r.open && (daysFrom(r.open.requested_at) ?? 0) >= 5);
+  const withRecords = rows.filter((r) => r.got.some((p: any) => p.status === "received"));
+  const tierCount = (t: string) => rows.filter((r) => r.tier === t).length;
+
+  const channel = (r: any) => r.portal
+    ? <div><a className="portal" href={r.m.portal_url} target="_blank">🔗 {r.m.channel === "website" ? "Open website" : "Open portal"}</a>
+        <div className="muted">{r.m.portal_checked_at ? `checked ${daysFrom(r.m.portal_checked_at)} d ago` : "never checked"}</div></div>
+    : r.m.email_to ? <div style={{ fontSize: 13 }}>📧 {String(r.m.email_to).split(/[,;]/)[0]}</div> : <span className="muted">?</span>;
+  const nextCell = (r: any) => {
+    if (r.open) { const d = daysFrom(r.open.requested_at) ?? 0; return <span className={d >= 10 ? "due" : d >= 5 ? "soon" : ""}>asked {d} d ago<div className="muted">{fmt(r.open.period_from)} – {fmt(r.open.period_to)}</div></span>; }
+    if (!r.next) return <span className="muted">–</span>;
+    return r.inDays! <= 0 ? <span className="due">due {r.inDays === 0 ? "today" : `${-r.inDays!} d ago`}</span> : <span className={r.inDays! <= 7 ? "soon" : "okd"}>in {r.inDays} d<div className="muted">{fmt(r.next)}</div></span>;
+  };
+
   return (<main><Nav on="Cities" />
     <h1>Cities</h1>
-    <p className="sub">A permanent data source and a profile for every city. City mail is read automatically from Gmail every 15 minutes
-      ({lastSync ? `latest city mail ${day(lastSync)}` : <a href="/cities/setup">connect Gmail first</a>}). A city that hasn't answered after {R.after_days} days gets one follow-up; still nothing after {R.call_after_days} days → call list.
-      Anything that costs money waits for your OK.</p>
+    <p className="sub">Every city we work with, its channel (email or portal), its cycle and every pull it sent us. City mail is read from Gmail every 15 minutes
+      ({lastSync ? `latest city mail ${day(lastSync)}` : <a href="/cities/setup">connect Gmail first</a>}). Nothing is sent or paid without your OK.</p>
 
     <div className="grid">
-      <div className="stat"><div className="big">{n(contacted.length)}</div><div className="muted">cities contacted</div></div>
-      <div className="stat"><div className="big">{n(decide.length)}</div><div className="muted">need your decision ($)</div></div>
-      <div className="stat"><div className="big">{n(unread.length)}</div><div className="muted">with new replies to read</div></div>
-      <div className="stat"><div className="big">{n(drafts.length)}</div><div className="muted">follow-ups to approve</div></div>
-      <div className="stat"><div className="big">{n(call.length)}</div><div className="muted">to call</div></div>
-      <div className="stat"><div className="big">{n(waiting.length)}</div><div className="muted">waiting (inside {R.after_days} days)</div></div>
+      <div className="stat c1"><div className="big">{tierCount("top") + tierCount("free_slow")}</div><div className="muted">free sources</div></div>
+      <div className="stat c1"><div className="big">{withRecords.length}</div><div className="muted">cities that sent records</div></div>
+      <div className="stat c4"><div className="big">{duePull.length}</div><div className="muted">pulls due now</div></div>
+      <div className="stat c5"><div className="big">{portalCheck.length}</div><div className="muted">portals to check</div></div>
+      <div className="stat c2"><div className="big">{decide.length}</div><div className="muted">need your decision ($)</div></div>
+      <div className="stat c3"><div className="big">{tierCount("waiting_quote") + tierCount("no_answer")}</div><div className="muted">waiting for the city</div></div>
     </div>
 
-    <h2>Properties from city records</h2>
-    <p className="sub">Unique addresses per city after merging every file. "In DataSift already" = the same address is already in our property base (not traced again). Owner phones come only from the advanced owner trace; texting needs owner mobiles that are not on DNC.</p>
-    <div className="tablewrap"><table><thead><tr><th>City</th><th>Months loaded</th><th>Unique addresses</th><th>Qualify</th><th>In DataSift already</th><th>New, need owner trace</th><th>Traced</th><th>Ready to text</th></tr></thead><tbody>
+    <h2 className="sec red">Today</h2>
+    {duePull.length > 0 && <div className="band red"><h3>📥 Pulls due ({duePull.length})</h3><ul>
+      {duePull.map((r) => <li key={r.m.muni_id}><b>{r.m.name}</b> · {r.portal ? <a href={r.m.portal_url} target="_blank">{r.m.channel === "website" ? "download from their website" : "submit on their portal"}</a> : "send the request email"} for {fmt(r.from)} – {fmt(r.to)}
+        <span className="muted"> · {r.m.next_step}</span></li>)}</ul></div>}
+    {portalCheck.length > 0 && <div className="band purple"><h3>🔗 Log in and check ({portalCheck.length})</h3><ul>
+      {portalCheck.map((r) => <li key={r.m.muni_id}><a href={r.m.portal_url} target="_blank"><b>{r.m.name}</b></a> <span className="muted">{r.m.portal_checked_at ? `last checked ${daysFrom(r.m.portal_checked_at)} days ago` : "never checked"} · {r.m.next_step}</span></li>)}</ul></div>}
+    {(decide.length > 0 || drafts.length > 0 || unread.length > 0) && <div className="band amber"><h3>✋ Waiting for you</h3><ul>
+      {decide.length > 0 && <li><a href="#money">{decide.length} cities asking for money</a></li>}
+      {drafts.length > 0 && <li><a href="#followups">{drafts.length} follow-up emails to approve</a></li>}
+      {unread.length > 0 && <li><a href="#replies">{unread.length} cities with new replies</a></li>}</ul></div>}
+    {waitingOpen.length > 0 && <div className="band blue"><h3>⏳ Asked, no data yet</h3><ul>
+      {waitingOpen.map((r) => <li key={r.m.muni_id}><b>{r.m.name}</b> <span className="muted">asked {daysFrom(r.open.requested_at)} days ago</span></li>)}</ul></div>}
+
+    <h2 className="sec">All cities: channel, cycle, pulls</h2>
+    <p className="sub">Sorted by tier. "✉️ Requested" logs that the request went out (email sent or portal form submitted) for the period shown; "✅ Received" closes it, counts the records and sets the next pull from the city's cycle.
+      Every pull is its own list ID, and that ID follows the properties into texting and the Tracker.</p>
+    <div className="tablewrap"><table><thead><tr><th>City</th><th>Tier</th><th>Channel</th><th>Cost</th><th>Cycle</th><th>Next pull</th><th>Pulls received</th><th>What they said · next step</th><th></th></tr></thead><tbody>
+      {rows.map((r) => <tr key={r.m.muni_id} className={`r-${r.tier}`}>
+        <td><b>{r.m.name}</b><div className="muted">{MKT[r.m.county_fips]}</div>{r.m.source_id && <span className="lid">{r.m.source_id}</span>}</td>
+        <td><span className={`t t-${r.tier}`}>{TIER[r.tier] || r.tier}</span></td>
+        <td>{channel(r)}</td>
+        <td>{r.m.cost_monthly == null ? <span className="muted" title={r.m.cost_note || ""}>{r.m.cost_basis === "per_hour" ? "hourly" : "?"}</span> : r.m.cost_monthly === 0 ? <b className="okd">free</b> : <b>${n(r.m.cost_monthly)}</b>}</td>
+        <td>{r.free ? `${r.m.cadence_days} d` : <span className="muted">–</span>}</td>
+        <td>{nextCell(r)}</td>
+        <td>{r.got.length ? r.got.map((p: any) => <div key={p.list_id}><span className="lid">{p.list_id}</span> <span className="muted">{p.records ?? "?"}</span></div>) : <span className="muted">none yet</span>}</td>
+        <td style={{ maxWidth: 360, fontSize: 13 }}>{r.m.answer_summary}{r.m.next_step ? <div style={{ marginTop: 4 }}><b>Next:</b> {r.m.next_step}</div> : null}
+          {r.m.open_questions?.length ? <div className="muted">❓ {r.m.open_questions.join(" · ")}</div> : null}</td>
+        <td style={{ minWidth: 150 }}>{(r.free || r.portal || r.open) && <Pull m={r.m} from={r.from} to={r.to} open={!!r.open} />}<div style={{ marginTop: 6 }}><Profile m={r.m} /></div></td></tr>)}
+    </tbody></table></div>
+
+    <h2 className="sec">Pull log (every list ID)</h2>
+    <div className="tablewrap"><table><thead><tr><th>List ID</th><th>City</th><th>Period</th><th>Channel</th><th>Requested</th><th>Received</th><th>Records</th><th>Status</th></tr></thead><tbody>
+      {pulls.map((p: any) => { const c = states.find((s) => s.m.muni_id === p.muni_id); return <tr key={p.list_id}><td><span className="lid">{p.list_id}</span></td><td>{c?.m.name}</td>
+        <td>{p.period_from ? `${fmt(p.period_from)} – ${fmt(p.period_to)}` : "–"}</td><td>{p.channel}</td><td>{day(p.requested_at)}</td><td>{day(p.received_at)}</td><td>{p.records ?? "–"}</td>
+        <td><span className={`t ${p.status === "received" ? "t-top" : p.status === "requested" ? "t-waiting_quote" : "t-no_bulk"}`}>{p.status}</span></td></tr>; })}
+    </tbody></table></div>
+
+    <h2 className="sec">Properties from city records</h2>
+    <p className="sub">Unique addresses per city after merging every file. "In DataSift already" = the same address is already in our property base (not traced again). Texting needs owner mobiles that are not on DNC.</p>
+    <div className="tablewrap"><table><thead><tr><th>City</th><th>Lists</th><th>Unique addresses</th><th>Qualify</th><th>In DataSift already</th><th>New, need owner trace</th><th>Traced</th><th>Ready to text</th></tr></thead><tbody>
       {dataCities.map((s) => { const id = s.m.muni_id; const fs = files.filter((f: any) => f.muni_id === id); return <tr key={id}>
-        <td><b>{s.m.name}</b></td><td className="muted">{fs.map((f: any) => new Date(f.period_month).toLocaleDateString("en-US", { month: "short", year: "2-digit", timeZone: "UTC" })).join(", ")}</td>
+        <td><b>{s.m.name}</b></td><td>{fs.map((f: any) => <span key={f.period_month} className="lid" style={{ marginRight: 4 }}>{f.list_id || f.period_month}</span>)}</td>
         <td>{n(P.all(id))}</td><td>{n(P.qual(id))}</td><td>{n(P.matched(id))}</td><td><b>{n(P.queue(id))}</b></td><td>{n(P.traced(id))}</td><td><b>{n(P.textable(id))}</b></td></tr>; })}
       <tr><td><b>Total</b></td><td></td>{(["all", "qual", "matched", "queue", "traced", "textable"] as const).map((k) => <td key={k}><b>{n(dataCities.reduce((t, s) => t + P[k](s.m.muni_id), 0))}</b></td>)}</tr>
     </tbody></table></div>
     <p className="sub"><a href="/skip-trace">Owner trace and texting →</a></p>
 
-    <h2>Ready to pull (free sources)</h2>
-    <div className="tablewrap"><table><thead><tr><th>City</th><th>How</th><th>Every</th><th>Next step</th></tr></thead><tbody>
-      {readyToPull.map((s) => <tr key={s.m.muni_id}><td><b>{s.m.name}</b><div className="muted">{MKT[s.m.county_fips]}</div></td><td>{s.m.delivery || "?"}</td><td>{s.m.cadence_days ? `${s.m.cadence_days} days` : "?"}</td><td style={{ maxWidth: 520 }}>{s.m.next_step}</td></tr>)}
-    </tbody></table></div>
-
-    <h2>1 · Your decision: cities asking for money</h2>
+    <h2 className="sec amber" id="money">💲 Your decision: cities asking for money</h2>
     {decide.length === 0 ? <p className="muted">Nothing waiting.</p> :
     <div className="tablewrap"><table><thead><tr><th>City</th><th>Per request</th><th>Time</th><th>What they said</th><th>Deals in ZIPs (6 mo)</th><th></th></tr></thead><tbody>
       {decide.map((s) => { const q = s.ms.filter((x: any) => x.kind === "fee_quote").pop(); return <tr key={s.m.muni_id}>
@@ -91,7 +155,7 @@ export default async function Cities() {
           <Act label="Red line" body={{ action: "profile", muni_id: s.m.muni_id, values: { decision: "red_line" } }} /></td></tr>; })}
     </tbody></table></div>}
 
-    <h2>2 · New replies to read</h2>
+    <h2 className="sec blue" id="replies">New replies to read</h2>
     {unread.length === 0 ? <p className="muted">Nothing new.</p> :
     <div className="tablewrap"><table><thead><tr><th>City</th><th>What came in</th><th>Picked up automatically</th><th>Profile</th><th></th></tr></thead><tbody>
       {unread.map((s) => <tr key={s.m.muni_id}>
@@ -104,7 +168,7 @@ export default async function Cities() {
         <td><Act label="Done" body={{ action: "handled", muni_id: s.m.muni_id }} /></td></tr>)}
     </tbody></table></div>}
 
-    <h2>3 · Follow-ups to approve</h2>
+    <h2 className="sec purple" id="followups">Follow-ups to approve</h2>
     <p className="sub">One polite follow-up in the same thread to cities that haven't answered after {R.after_days} days. Gmail sends it within 15 minutes of approval.
       Automatic sending is <b>{R.auto_send ? "on" : "off"}</b> {R.auto_send ? <Act label="Turn off" body={{ action: "auto_send", on: false }} /> : <Act label="Turn on (send without asking)" body={{ action: "auto_send", on: true }} confirm="From now on, follow-ups will be sent without asking you each time. OK?" />}
       {drafts.length > 1 && <Act label={`Approve all ${drafts.length}`} primary body={{ action: "approve_all" }} confirm={`Send ${drafts.length} follow-up emails?`} />}</p>
@@ -114,7 +178,7 @@ export default async function Cities() {
         <td style={{ minWidth: 420 }}><Draft id={o.id} body={o.body} /></td></tr>)}
     </tbody></table></div>}
 
-    <h2>4 · Call these cities</h2>
+    <h2 className="sec red">Call these cities</h2>
     {call.length === 0 ? <p className="muted">Nobody to call yet.</p> :
     <div className="tablewrap"><table><thead><tr><th>City</th><th>Who to call</th><th>Waited</th><th>What to say</th></tr></thead><tbody>
       {call.map((s) => <tr key={s.m.muni_id}><td><b>{s.m.name}</b><div className="muted">{MKT[s.m.county_fips]}</div></td>
@@ -124,26 +188,6 @@ export default async function Cities() {
           Who handles that, and is there a report you already keep that you could send monthly?"<div style={{ marginTop: 6 }}><Profile m={s.m} /></div></td></tr>)}
     </tbody></table></div>}
 
-    <h2>5 · Records received</h2>
-    {records.length === 0 ? <p className="muted">None yet.</p> :
-    <div className="tablewrap"><table><thead><tr><th>City</th><th>When</th><th>Files</th><th></th></tr></thead><tbody>
-      {records.map((s) => { const r = s.ms.filter((x: any) => x.kind === "records").pop(); return <tr key={s.m.muni_id}><td><b>{s.m.name}</b></td><td>{day(r.at)}</td>
-        <td>{(r.attachments || []).map((a: any) => a.name).join(", ") || r.subject}</td><td><a href={gmail(r.thread_id)} target="_blank">open mail</a></td></tr>; })}
-    </tbody></table></div>}
-
-    <h2>6 · City tracker</h2>
-    <p className="sub">Each city's profile and where it stands. Campaign results per city (wrong numbers, interested, qualified, deals) fill in as their lists are texted.</p>
-    {tiers.map(([key, title, note]) => { const list = states.filter((s) => tierOf(s.m, s) === key).sort((a, b) => weight(b.m) - weight(a.m)); if (!list.length) return null; return (<div key={key}>
-      <div className="week">{title} <span className="muted">{list.length} cities{note ? ` · ${note}` : ""}</span></div>
-      <div className="tablewrap"><table><thead><tr><th>City</th><th>What they said</th><th>Per request</th><th>Days</th><th>Delivery</th><th>Next step · still unknown</th><th>Deals in ZIPs</th><th></th></tr></thead><tbody>
-        {list.map((s) => <tr key={s.m.muni_id}>
-          <td><b>{s.m.name}</b><div className="muted">{MKT[s.m.county_fips]}</div><div className="muted">{DECISION[s.m.decision] || s.m.decision}</div></td>
-          <td style={{ maxWidth: 380, fontSize: 14 }}>{s.m.answer_summary || <span className="muted">{s.state.replace(/_/g, " ")}</span>}{s.m.referrals ? <div className="muted">Elsewhere: {s.m.referrals}</div> : null}</td>
-          <td>{s.m.cost_monthly == null ? (s.m.cost_note ? <span className="muted" title={s.m.cost_note}>{s.m.cost_basis === "per_hour" ? "hourly" : "?"}</span> : "?") : s.m.cost_monthly === 0 ? "free" : `$${n(s.m.cost_monthly)}`}</td>
-          <td>{s.m.turnaround_days ?? "?"}</td><td style={{ fontSize: 13 }}>{s.m.delivery || "?"}</td>
-          <td style={{ maxWidth: 340, fontSize: 14 }}>{s.m.next_step}{s.m.open_questions?.length ? <div className="muted">❓ {s.m.open_questions.join(" · ")}</div> : null}</td>
-          <td>{n(weight(s.m))}</td><td style={{ minWidth: 200 }}><Profile m={s.m} /></td></tr>)}
-      </tbody></table></div></div>); })}
     <p className="muted" style={{ marginTop: 24 }}><a href="/cities/setup">Gmail connection & settings</a></p>
   </main>);
 }
