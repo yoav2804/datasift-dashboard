@@ -48,7 +48,7 @@ export default async function SkipTrace() {
       <Step k={6} label="Ready for Textivo" value={n(ready.rows.length)} sub={`${phones} clean owner mobiles`} on />
     </div>
 
-    <div className="week">Step 6 · Ready for your approval <span className="muted">owner's mobiles only, not on DNC, no litigator flag, max 3 per owner</span></div>
+    <div className="week">Step 6 · Ready for your approval <span className="muted">owner's mobiles, phone 1 = primary; DNC is kept; only litigators and landlines are left out; max 3 per owner</span></div>
     <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 10 }}>
       <a className="btn primary" href={`/api/skip-trace/export?muni=${MUNI}`}>Download list for Textivo ({phones} numbers)</a></div>
     <div className="tablewrap"><table><thead><tr><th>Property</th><th>City record</th><th>Owner</th><th>Owner lives at</th><th>Mobiles</th><th>Found by</th></tr></thead><tbody>

@@ -135,7 +135,7 @@ export default async function Cities() {
     </tbody></table></div>
 
     <h2 className="sec">Properties from city records</h2>
-    <p className="sub">Unique addresses per city after merging every file. "In DataSift already" = the same address is already in our property base (not traced again). Texting needs owner mobiles that are not on DNC.</p>
+    <p className="sub">Unique addresses per city after merging every file. "In DataSift already" = the same address is already in our property base (not traced again). Texting uses the owner's mobiles (DNC kept); only litigators and landlines are left out.</p>
     <div className="tablewrap"><table><thead><tr><th>City</th><th>Lists</th><th>Unique addresses</th><th>Qualify</th><th>In DataSift already</th><th>New, need owner trace</th><th>Traced</th><th>Ready to text</th></tr></thead><tbody>
       {dataCities.map((s) => { const id = s.m.muni_id; const fs = files.filter((f: any) => f.muni_id === id); return <tr key={id}>
         <td><b>{s.m.name}</b></td><td>{fs.map((f: any) => <span key={f.period_month} className="lid" style={{ marginRight: 4 }}>{f.list_id || f.period_month}</span>)}</td>

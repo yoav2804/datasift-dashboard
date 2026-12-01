@@ -143,7 +143,7 @@ export async function collectAdvanced(run_id: number) {
       if (Array.isArray(fd.phones) && fd.phones.length) {
         for (const ph of fd.phones) { const num = e164(ph.number); if (num) phones.push({ ...base, phone: num, phone_type: ph.type ?? null, carrier: ph.carrier ?? null, dnc: bool(ph.dnc), tcpa: bool(ph.tcpa), rank: ph.rank != null ? Number(ph.rank) : null }); }
       } else {
-        // no flags returned: keep the numbers but DNC stays unknown, so they are NOT textable
+        // no flags returned: keep the numbers (DNC unknown is fine: only litigators and landlines are left out)
         const cols = [["primary_phone", x.primary_phone_type], ...[1, 2, 3, 4, 5].map((i) => [`mobile_${i}`, "Mobile"]), ...[1, 2, 3].map((i) => [`landline_${i}`, "Landline"])];
         cols.forEach(([c, t], i) => { const num = e164(x[c as string]); if (num) phones.push({ ...base, phone: num, phone_type: t ?? null, carrier: null, dnc: null, tcpa: null, rank: i + 1 }); });
       }

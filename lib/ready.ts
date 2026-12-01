@@ -1,4 +1,5 @@
-// "Ready for Textivo": per traced property, the owner's clean mobiles (max 3, best rank first).
+// "Ready for Textivo": per traced property, the owner's mobiles (max 3, best rank first, so phone 1 = the primary phone).
+// Rule (Johnny): DNC does not matter. Only litigators and landlines are left out.
 // Owner trace (tracerfy-advanced) wins; the instant trace counts only when it marked the person as the owner.
 import { select } from "./sb";
 
@@ -20,10 +21,11 @@ export async function readyForTextivo(muni_id: string) {
     const rec: any = q.get(a) || {};
     if (!pick.length) {
       const anyHit = results.some((r: any) => r.address_norm === a && r.hit);
-      notReady.push({ address_norm: a, reason: anyHit ? "Owner found, but no clean mobile (landline only / DNC)" : "Owner not found (likely LLC / bank): check county records" });
+      notReady.push({ address_norm: a, reason: anyHit ? "Owner found, but only landlines (or litigator)" : "Owner not found (likely LLC / bank): check county records" });
       continue;
     }
     const seen = new Set<string>();
+    pick.sort((x: any, y: any) => (x.rank ?? 99) - (y.rank ?? 99));
     const phones = pick.filter((p: any) => !seen.has(p.phone) && seen.add(p.phone)).slice(0, 3).map((p: any) => ({ phone: p.phone, carrier: p.carrier, rank: p.rank }));
     const mailing = pick[0].mailing_address as string | null;
     const num = a.split(" ")[0];
