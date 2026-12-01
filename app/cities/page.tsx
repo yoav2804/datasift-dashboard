@@ -109,7 +109,7 @@ export default async function Cities() {
     {waitingOpen.length > 0 && <div className="band blue"><h3>⏳ Asked, no data yet</h3><ul>
       {waitingOpen.map((r) => <li key={r.m.muni_id}><b>{r.m.name}</b> <span className="muted">asked {daysFrom(r.open.requested_at)} days ago</span></li>)}</ul></div>}
 
-    <h2 className="sec">All cities: channel, cycle, pulls</h2>
+    <h2 className="sec wide">All cities: channel, cycle, pulls</h2>
     <p className="sub">Sorted by tier. "✉️ Requested" logs that the request went out (email sent or portal form submitted) for the period shown; "✅ Received" closes it, counts the records and sets the next pull from the city's cycle.
       Every pull is its own list ID, and that ID follows the properties into texting and the Tracker.</p>
     <div className="tablewrap"><table><thead><tr><th>City</th><th>Tier</th><th>Channel</th><th>Cost</th><th>Cycle</th><th>Next pull</th><th>Pulls received</th><th>What they said · next step</th><th></th></tr></thead><tbody>
