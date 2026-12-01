@@ -1,6 +1,6 @@
 -- Johnny: a tag only on doors where the city is really pressing the owner, not on every door.
 -- AI-HOT = the city escalated: condemned, OR citation / summons / court / findings & orders / nuisance hearing,
---          OR a repeat case still open: 3+ failed inspections across 2+ monthly reports and the latest is not a pass.
+--          OR a stubborn case still open: 4+ failed inspections across 3+ monthly reports (owner ignoring the city for months) and the latest is not a pass.
 -- Everyone else carries no tag. The score stays only as an internal number.
 create or replace view muni_ai_priority with (security_invoker = on) as
 with q as (
@@ -22,6 +22,6 @@ select muni_id, address_norm, least(raw, 100) ai_score,
   concat_ws(', ',
     case when condemned > 0 then 'condemned' end,
     case when citations > 0 then 'citation / court' end,
-    case when fails >= 3 and files >= 2 and coalesce(latest_status, '') <> 'pass' then fails || ' failed inspections, still open' end) ai_reasons,
-  (condemned > 0 or citations > 0 or (fails >= 3 and files >= 2 and coalesce(latest_status, '') <> 'pass')) ai_hot
+    case when fails >= 4 and files >= 3 and coalesce(latest_status, '') <> 'pass' then fails || ' failed inspections, still open' end) ai_reasons,
+  (condemned > 0 or citations > 0 or (fails >= 4 and files >= 3 and coalesce(latest_status, '') <> 'pass')) ai_hot
 from s;

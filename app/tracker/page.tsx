@@ -142,7 +142,7 @@ export default async function Tracker({ searchParams }: { searchParams: { by?: s
     <ZipCoverage />
     <Table title="By market" rows={sort(byM)} label="Market" />
     <Table title="By original source" rows={sort(byS)} label="Source ID · where the list came from (CITY_… = a city)" />
-    <Table title="AI-HOT vs the rest (city lists)" rows={Array.from(byA.entries()).sort((x, y) => x[0].localeCompare(y[0]))} label="AI-HOT = the city is pressing the owner (condemned, citation / court, or 3+ failed inspections still open)" />
+    <Table title="AI-HOT vs the rest (city lists)" rows={Array.from(byA.entries()).sort((x, y) => x[0].localeCompare(y[0]))} label="AI-HOT = the city is pressing the owner (condemned, citation / court, or 4+ failed inspections over 3+ months, still open)" />
     <Table title="By list ID" rows={sort(byI)} label="List ID (pull)" extra={(k) => pullSrc.get(k) || ""} extraLabel="Source" />
     <Table title="By list" rows={sort(byL)} label="List" extra={(k) => dsByList.get(k) ?? ""} />
     <Table title="By ZIP" rows={sort(byZ)} label="ZIP" />
