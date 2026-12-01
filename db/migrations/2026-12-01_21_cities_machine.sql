@@ -88,3 +88,11 @@ update municipalities set next_pull_at = case
 where profile_tier in ('top','free_slow');
 
 commit;
+
+-- applied right after: the two county offices get county source IDs (both collapsed to CITY_COUNTY_COLLECTOR above)
+begin;
+update sources set source_id='COUNTY_STL_COLLECTOR', name='St. Louis County Collector / Public Works · county records', kind='county', market_fips='29189' where source_id='CITY_COUNTY_COLLECTOR' and notes='Created by the Cities page';
+insert into sources (source_id, name, kind, market_fips, notes) values ('COUNTY_STC_COLLECTOR','St. Charles County Collector · county records','county','29183','Created by the Cities page') on conflict (source_id) do nothing;
+update muni_pulls set list_id = replace(list_id,'CITY_COUNTY_COLLECTOR','COUNTY_STL_COLLECTOR') where muni_id='stl-county-collector' and list_id like 'CITY_COUNTY_COLLECTOR%';
+update municipalities set source_id = case muni_id when 'stl-county-collector' then 'COUNTY_STL_COLLECTOR' else 'COUNTY_STC_COLLECTOR' end where muni_id in ('stl-county-collector','stc-county-collector');
+commit;
