@@ -30,6 +30,7 @@ export function classify(m: InMsg, direction: "out" | "in") {
   const hm = b.match(/(\d+(?:\.\d+)?)\s*(?:staff\s*|man\s*|labor\s*|research\s*)?hours?\s+of/); if (hm) ext.hours = Number(hm[1]);
   const rn = (m.subject + " " + own.slice(0, 800)).match(/(PRR\d{4}-\d+|#\s?\d{2}-\d{2,6}|request\s+(?:no\.?|number|#)\s*:?\s*([\w-]+))/i); if (rn) ext.request_no = rn[0].replace(/\s+/g, " ");
   if (atts.length) ext.attachments = atts.map((a) => a.name);
+  const links = Array.from(new Set((m.body.match(/https?:\/\/[^\s<>()"\]]+\/documents\/\d+[^\s<>()"\]]*/g) || []))); if (links.length) ext.links = links;
   if (/no cost|free of charge|at no charge|there is no (cost|charge|fee)/.test(b)) ext.free = true;
   if (/(contact|available through|maintained by|reach out to|appropriate agency)[^\n]{0,80}(county|fire protection|district|state)/.test(b)) ext.referral = true;
   const pdfToRead = atts.some((a) => /\.pdf$/i.test(a.name));
@@ -40,7 +41,8 @@ export function classify(m: InMsg, direction: "out" | "in") {
   if (direction === "out") kind = /^re:/i.test(m.subject) && /follow(ing)?[ -]?up/i.test(own) ? "follow_up_sent" : /sunshine/i.test(m.subject) ? "request_sent" : "inquiry_sent";
   else if (/mailer-daemon|postmaster/.test(from) || /undeliverable|delivery status notification|address not found|message blocked/.test(s)) kind = "bounce";
   else if (/automatic reply|auto(matic)?[- ]?reply|out of (the )?office|autoreply/.test(s) || /^\W*(thank you for (contacting|your email)|i am (currently )?out of the office)/.test(b.trim())) kind = "auto_reply";
-  else if (/the following form was submitted via your website/.test(b)) kind = "portal_confirmed";           // copy of our own web-form submission
+  else if (/the following form was submitted via your website/.test(b)) kind = "portal_confirmed";
+  else if (PORTALS.test(from) && /document\(?s?\)? (has been |have been )?released|released to requester|records? (is|are) (now )?(ready|available)/.test(s + " " + b.slice(0, 500))) kind = "records_ready";   // portal says the files are up: alert + download links           // copy of our own web-form submission
   else if (payFirst || ((amounts.length || rate) && /(fee|cost|charge|rate|invoice|estimate|per page|per hour|staff time)/.test(b) && !dataFile)) kind = "fee_quote";   // rule g: a PDF that waits for payment is a quote
   else if (dataFile || /please find (the )?attached (records|report|list|data|spreadsheet)|records (are|have been) (released|available|uploaded)|documents have been released|there were no (citations|violations|cases)/.test(b)) kind = "records";
   else if (/(list of|provide|send)[^.]{0,40}specific (property )?addresses|does not (maintain|have|keep|track)|do not (maintain|have|keep|track)|no (responsive|such) records|not (a )?record(s)? (we|that we) maintain|unable to provide|does not accommodate/.test(b)) kind = "denial";
@@ -53,7 +55,7 @@ export function classify(m: InMsg, direction: "out" | "in") {
 }
 
 const EVENT: Record<string, string> = { request_sent: "request_sent", inquiry_sent: "inquiry_sent", follow_up_sent: "follow_up_sent", auto_reply: "auto_reply",
-  portal_confirmed: "portal_confirmed", reply: "reply", fee_quote: "fee_requested", records: "records_received", denial: "closed", portal_required: "reply", bounce: "bounce" };
+  portal_confirmed: "portal_confirmed", reply: "reply", fee_quote: "fee_requested", records: "records_received", records_ready: "records_ready", denial: "closed", portal_required: "reply", bounce: "bounce" };
 
 export async function ingest(msgs: InMsg[]) {
   const munis = await select("municipalities", { select: "muni_id,name,domains,decision,cost_monthly" });
@@ -103,6 +105,13 @@ export async function ingest(msgs: InMsg[]) {
   }
   if (rows.length) await upsert("muni_messages", rows, { onConflict: "gmail_id" });
   if (events.length) await upsert("muni_events", events);
+  // a portal released the files: mark the open pull as ready, with the download links, so the Cities page alerts us
+  for (const r of rows.filter((x) => x.kind === "records_ready" && x.muni_id)) {
+    const no = String(r.extracted?.request_no || "").replace(/[^\d-]/g, "").replace(/^-+/, "");
+    const open = await select("muni_pulls", { muni_id: `eq.${r.muni_id}`, status: "eq.requested", order: "requested_at.desc" });
+    const hit = open.find((p: any) => no && String(p.note || "").includes(no)) || (no ? null : open[0]);
+    if (hit) await update("muni_pulls", { list_id: `eq.${hit.list_id}` }, { ready_at: r.at, download_urls: r.extracted?.links || [], portal_ref: no || null });
+  }
   for (const [id, p] of Array.from(profile)) {
     const cur = munis.find((m: any) => m.muni_id === id); const patch: any = {};
     if (p.addDomain?.length) patch.domains = Array.from(new Set([...(cur.domains || []), ...p.addDomain]));

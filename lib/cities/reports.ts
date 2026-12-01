@@ -94,6 +94,33 @@ function parseOverlandOld(runs: { x: number; y: number; s: string }[]): Row[] {
   });
 }
 
+// Berkeley "Case Violation Report" (NextRequest release, Print-to-PDF of their Excel): Parcel # | Parcel Address | Violation Name | Violation Date | Status.
+// Court -> citation, Open / Pending -> fail, Closed -> pass. "ADDRESS - BUSINESS NAME" keeps only the address; such rows are flagged as business.
+export function parseBerkeleyCaseReport(buf: Buffer): Row[] {
+  const runs = pdfRuns(buf).filter((r) => r.s.trim());
+  const rows: any[] = []; let cur: any = null; let page = 0, lastY = -1;
+  for (const r of runs) {
+    const s = r.s.trim();
+    if (r.y < lastY - 50) page++;   // a new page starts back at the top
+    lastY = r.y;
+    if (/^\d{2}[A-Z]\d{6}$/.test(s) && r.x < 100) { cur = { y: r.y, page, parcel: s, address: "", violation: "", date: "", status: "" }; rows.push(cur); continue; }
+    if (!cur || cur.page !== page || Math.abs(r.y - cur.y) > 3) continue;
+    if (r.x >= 100 && r.x < 420) cur.address = (cur.address + " " + s).trim();
+    else if (r.x >= 420 && r.x < 900) cur.violation = (cur.violation + " " + s).trim();
+    else if (r.x >= 900 && DATE.test(s)) cur.date = s;
+    else if (r.x >= 945 && /^(Court|Open|Closed|Pending|[A-Za-z ]+)$/.test(s) && !cur.status) cur.status = s;
+  }
+  return rows.filter((c) => c.address && c.date).map((c, i) => {
+    const [m, d, y] = c.date.split("/").map(Number);
+    const business = !/VACANT/i.test(c.address) && /\s-\s|\//.test(c.address);
+    const addr = c.address.split(/\s-\s|\//)[0].replace(/\((MAIN|REAR|FRONT)\)/i, "").replace(/["']?VACANT["']?/i, "").trim();
+    const st = c.status.toLowerCase();
+    return { source_row: i + 1, address_raw: c.address, address_norm: normAddr(addr), date: `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`,
+      status: st === "court" ? "citation" : st === "closed" ? "pass" : st === "open" || st === "pending" ? "fail" : st || null,
+      violation_type: c.violation.replace(/^Section\s+/i, "").trim(), ward: null, parcel_id: c.parcel, status_raw: c.status, owner_flag: business ? "business" : /VACANT/i.test(c.address) ? "vacant" : null } as any;
+  });
+}
+
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 // Cities whose monthly report is a public PDF. list = the page that links every month; title -> month; parser per layout.
@@ -103,6 +130,8 @@ const SITES: Record<string, Site> = {
   "stl-hazelwood": { list: (m) => m.portal_url, link: /href="([^"]*DocumentCenter\/View\/\d+[^"]*)"[^>]*>\s*([^<]*?Code Violations[^<]*)</gi, month: monthName, parse: parseCodeViolationTable, parser: "hz-web-1" },
   // Overland's Document Center tree is loaded by script, so the monthly PDFs are listed here by id (2026 folder, "Code Compliance Reports").
   // Overland's site blocks our server, so its reports are downloaded by hand from the Document Center and uploaded on the Cities page.
+  // Berkeley releases a "Case Violation Report" PDF on NextRequest; John downloads it and uploads it on the Cities page.
+  "stl-berkeley": { manual: true, list: (m) => m?.portal_url || "https://cityofberkeleymo.nextrequest.com/", link: /$^/, month: (t) => { const x = t.match(/(20\d{2})-(\d{2})/); return x ? `${x[1]}-${x[2]}` : null; }, parse: parseBerkeleyCaseReport, parser: "bk-case-1" },
   "stl-overland": { manual: true, list: () => "https://www.overlandmo.org/DocumentCenter/Index/484", link: /href="([^"]*DocumentCenter\/View\/\d+[^"]*)"[^>]*>\s*([^<]*?Code Compliance[^<]*)</gi,
     month: (t) => { const x = t.match(/(20\d{2})-(\d{2})/); return x ? `${x[1]}-${x[2]}` : null; }, parse: parseOverlandTable, parser: "ov-web-2" },
 };
@@ -134,13 +163,15 @@ export async function pullWebsite(muniId: string, opts: { only?: string; from?: 
     }
     const rows = site.parse(buf);
     if (!rows.length) { done.push({ month: ym, rows: 0, note: "no rows read" }); continue; }
-    const fileId = `${muniId}-${ym}`, listId = `${m.source_id}-${ym}`, now = new Date().toISOString();
+    // an uploaded release closes the pull that was waiting for it (keeps its list ID and period)
+    const waiting = opts.pdf ? (await select("muni_pulls", { muni_id: `eq.${muniId}`, status: "eq.requested", order: "requested_at.asc" }))[0] : null;
+    const fileId = `${muniId}-${ym}`, listId = waiting?.list_id || `${m.source_id}-${ym}`, now = new Date().toISOString();
     const sc: Record<string, number> = {}; rows.forEach((r) => { sc[r.status || "?"] = (sc[r.status || "?"] || 0) + 1; });
     await upsert("muni_files", [{ file_id: fileId, muni_id: muniId, filename: l.title + ".pdf", sha256: createHash("sha256").update(buf).digest("hex"), gmail_message_id: l.url,
       period_month: `${ym}-01`, received_at: now, parser_version: site.parser, row_count: rows.length, address_count: new Set(rows.map((r) => r.address_norm)).size, status_counts: sc, loaded_at: now, list_id: listId }], { onConflict: "file_id" });
-    await upsert("muni_records", rows.map((r) => ({ file_id: fileId, muni_id: muniId, source_row: r.source_row, address_norm: r.address_norm, event_date: r.date, status: r.status, violation_type: r.violation_type, ward: r.ward, parcel_id: (r as any).parcel_id ?? null })), { onConflict: "file_id,source_row" });
+    await upsert("muni_records", rows.map((r) => ({ file_id: fileId, muni_id: muniId, source_row: r.source_row, address_norm: r.address_norm, event_date: r.date, status: r.status, violation_type: r.violation_type, ward: r.ward, parcel_id: (r as any).parcel_id ?? null, owner_flag: (r as any).owner_flag ?? null })), { onConflict: "file_id,source_row" });
     const end = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7), 0)).toISOString().slice(0, 10);
-    await upsert("muni_pulls", [{ list_id: listId, muni_id: muniId, period_from: `${ym}-01`, period_to: end, channel: "website", requested_at: now, received_at: now, status: "received", records: rows.length, file_id: fileId, note: l.url }], { onConflict: "list_id" });
+    await upsert("muni_pulls", [{ list_id: listId, muni_id: muniId, period_from: waiting?.period_from || `${ym}-01`, period_to: waiting?.period_to || end, channel: waiting?.channel || "website", requested_at: waiting?.requested_at || now, received_at: now, status: "received", records: rows.length, file_id: fileId, note: waiting?.note ? `${waiting.note} · ${l.url}` : l.url }], { onConflict: "list_id" });
     done.push({ month: ym, rows: rows.length, list_id: listId });
   }
   if (done.some((d) => d.rows > 0)) {

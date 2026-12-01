@@ -1,7 +1,8 @@
 import Nav from "../nav";
 import { select } from "@/lib/sb";
 import { cityStates, rules } from "@/lib/cities/followup";
-import { Act, Draft, Profile, Pull } from "./ui";
+import { Act, Draft, Profile, Pull, Upload, CopyRequest } from "./ui";
+import { requestText } from "@/lib/cities/pulls";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
@@ -68,6 +69,7 @@ export default async function Cities() {
   }).sort((a, b) => ORDER.indexOf(a.tier) - ORDER.indexOf(b.tier) || (a.inDays ?? 999) - (b.inDays ?? 999) || weight(b.m) - weight(a.m));
 
   const duePull = rows.filter((r) => r.free && !r.open && ((r.inDays ?? 0) <= 0 || r.draft));
+  const ready = rows.filter((r) => r.open?.ready_at);   // the portal emailed that the files are released
   const portalCheck = rows.filter((r) => r.portal && (r.open || ["portal", "top", "waiting_quote"].includes(r.tier)) && (daysFrom(r.m.portal_checked_at) ?? 99) >= 3);
   const waitingOpen = rows.filter((r) => r.open && (daysFrom(r.open.requested_at) ?? 0) >= 5);
   const withRecords = rows.filter((r) => r.got.some((p: any) => p.status === "received"));
@@ -98,8 +100,14 @@ export default async function Cities() {
     </div>
 
     <h2 className="sec red">Today</h2>
+    {ready.length > 0 && <div className="band red"><h3>📬 Files are ready: download and upload ({ready.length})</h3><ul>
+      {ready.map((r) => { const ref = r.open.portal_ref; const req = ref && r.m.portal_url ? `${String(r.m.portal_url).replace(/\/$/, "")}/requests/${ref}` : r.m.portal_url;
+        return <li key={r.m.muni_id}><b>{r.m.name}</b> <span className="lid">{r.open.list_id}</span> · released {fmt(String(r.open.ready_at).slice(0, 10))}
+          {(r.open.download_urls || []).map((u: string, i: number) => <span key={u}> · <a href={u} target="_blank">⬇ file {i + 1}</a></span>)}
+          {req && <span> · <a href={req} target="_blank">open request {ref ? "#" + ref : ""}</a></span>} · <Upload m={r.m} label="⬆ Upload it here" /></li>; })}</ul>
+      <p className="muted">Download links in the email work for a month; after that, sign in on the request page.</p></div>}
     {duePull.length > 0 && <div className="band red"><h3>📥 Pulls due ({duePull.length})</h3><ul>
-      {duePull.map((r) => <li key={r.m.muni_id}><b>{r.m.name}</b> · {r.portal ? <a href={r.m.portal_url} target="_blank">{r.m.channel === "website" ? "download from their website" : "submit on their portal"}</a> : r.draft ? <a href="#followups">request written: approve it below</a> : "send the request email"} for {fmt(r.draft?.period_from || r.from)} – {fmt(r.draft?.period_to || r.to)}
+      {duePull.map((r) => <li key={r.m.muni_id}><b>{r.m.name}</b> · {r.portal && r.m.channel !== "website" ? (() => { const t = requestText(r.m, r.from, r.to, !r.got.length, r.got.map((p: any) => p.period_from).filter((d: string) => d >= r.from && d <= r.to)); return <CopyRequest subject={t.subject} body={t.body} url={r.m.portal_url} />; })() : r.portal ? <a href={r.m.portal_url} target="_blank">download from their website</a> : r.draft ? <a href="#followups">request written: approve it below</a> : "send the request email"} for {fmt(r.draft?.period_from || r.from)} – {fmt(r.draft?.period_to || r.to)}
         <span className="muted"> · {r.m.next_step}</span></li>)}</ul></div>}
     {portalCheck.length > 0 && <div className="band purple"><h3>🔗 Log in and check ({portalCheck.length})</h3><ul>
       {portalCheck.map((r) => <li key={r.m.muni_id}><a href={r.m.portal_url} target="_blank"><b>{r.m.name}</b></a> <span className="muted">{r.m.portal_checked_at ? `last checked ${daysFrom(r.m.portal_checked_at)} days ago` : "never checked"} · {r.m.next_step}</span></li>)}</ul></div>}
