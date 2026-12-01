@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { select, update, upsert } from "@/lib/sb";
+import { queuePullRequests } from "@/lib/cities/pulls";
 // Dashboard actions (login cookie via middleware): approve / cancel follow-ups, edit a city profile, set its decision,
 // mark incoming mail as handled, turn automatic sending on/off.
 export async function POST(req: Request) {
@@ -8,7 +9,8 @@ export async function POST(req: Request) {
   try {
     switch (b.action) {
       case "approve": await update("muni_outbox", { id: `eq.${Number(b.id)}`, status: "eq.draft" }, { status: "approved", approved_at: now, ...(b.body ? { body: String(b.body) } : {}) }); break;
-      case "approve_all": await update("muni_outbox", { status: "eq.draft", kind: "eq.follow_up" }, { status: "approved", approved_at: now }); break;
+      case "approve_all": await update("muni_outbox", { status: "eq.draft", kind: "in.(follow_up,pull_request)" }, { status: "approved", approved_at: now }); break;
+      case "queue_pulls": return NextResponse.json({ ok: true, ...(await queuePullRequests()) });
       case "cancel": await update("muni_outbox", { id: `eq.${Number(b.id)}`, status: "in.(draft,approved)" }, { status: "cancelled" }); break;
       case "handled": await update("muni_messages", { muni_id: `eq.${b.muni_id}`, direction: "eq.in", handled: "eq.false" }, { handled: true }); break;
       case "auto_send": {

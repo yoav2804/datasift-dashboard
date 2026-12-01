@@ -104,7 +104,7 @@ export default async function Cities() {
       {portalCheck.map((r) => <li key={r.m.muni_id}><a href={r.m.portal_url} target="_blank"><b>{r.m.name}</b></a> <span className="muted">{r.m.portal_checked_at ? `last checked ${daysFrom(r.m.portal_checked_at)} days ago` : "never checked"} · {r.m.next_step}</span></li>)}</ul></div>}
     {(decide.length > 0 || drafts.length > 0 || unread.length > 0) && <div className="band amber"><h3>✋ Waiting for you</h3><ul>
       {decide.length > 0 && <li><a href="#money">{decide.length} cities asking for money</a></li>}
-      {drafts.length > 0 && <li><a href="#followups">{drafts.length} follow-up emails to approve</a></li>}
+      {drafts.length > 0 && <li><a href="#followups">{drafts.length} emails to approve (monthly requests and follow-ups)</a></li>}
       {unread.length > 0 && <li><a href="#replies">{unread.length} cities with new replies</a></li>}</ul></div>}
     {waitingOpen.length > 0 && <div className="band blue"><h3>⏳ Asked, no data yet</h3><ul>
       {waitingOpen.map((r) => <li key={r.m.muni_id}><b>{r.m.name}</b> <span className="muted">asked {daysFrom(r.open.requested_at)} days ago</span></li>)}</ul></div>}
@@ -168,13 +168,14 @@ export default async function Cities() {
         <td><Act label="Done" body={{ action: "handled", muni_id: s.m.muni_id }} /></td></tr>)}
     </tbody></table></div>}
 
-    <h2 className="sec purple" id="followups">Follow-ups to approve</h2>
-    <p className="sub">One polite follow-up in the same thread to cities that haven't answered after {R.after_days} days. Gmail sends it within 15 minutes of approval.
+    <h2 className="sec purple" id="followups">Emails to approve: monthly requests and follow-ups</h2>
+    <p className="sub"><b>Request</b> = the city's pull is due, so the system wrote the Sunshine request for the period since its last pull. <b>Follow-up</b> = a city that hasn't answered after {R.after_days} days. Gmail sends within 15 minutes of approval, and a sent request opens the pull (list ID) by itself.
+      <Act label="Check for due requests now" body={{ action: "queue_pulls" }} />
       Automatic sending is <b>{R.auto_send ? "on" : "off"}</b> {R.auto_send ? <Act label="Turn off" body={{ action: "auto_send", on: false }} /> : <Act label="Turn on (send without asking)" body={{ action: "auto_send", on: true }} confirm="From now on, follow-ups will be sent without asking you each time. OK?" />}
-      {drafts.length > 1 && <Act label={`Approve all ${drafts.length}`} primary body={{ action: "approve_all" }} confirm={`Send ${drafts.length} follow-up emails?`} />}</p>
+      {drafts.length > 1 && <Act label={`Approve all ${drafts.length}`} primary body={{ action: "approve_all" }} confirm={`Send ${drafts.length} emails to the cities?`} />}</p>
     {drafts.length === 0 ? <p className="muted">Nothing to approve.{queued.length ? ` ${queued.length} approved, waiting for Gmail to send.` : ""}</p> :
-    <div className="tablewrap"><table><thead><tr><th>City</th><th>To</th><th>Waited</th><th>Message</th></tr></thead><tbody>
-      {drafts.map(({ s, o }) => <tr key={o.id}><td><b>{s.m.name}</b></td><td className="muted" style={{ fontSize: 13, maxWidth: 220 }}>{o.to_addrs}</td><td>{s.waitedDays} days</td>
+    <div className="tablewrap"><table><thead><tr><th>City</th><th>To</th><th>Type</th><th>Message</th></tr></thead><tbody>
+      {drafts.map(({ s, o }) => <tr key={o.id}><td><b>{s.m.name}</b></td><td className="muted" style={{ fontSize: 13, maxWidth: 220 }}>{o.to_addrs}</td><td>{o.kind === "pull_request" ? <span className="t t-top">Request{o.period_from ? ` · ${fmt(o.period_from)} – ${fmt(o.period_to)}` : ""}</span> : <span className="t t-no_answer">Follow-up · waited {s.waitedDays} d</span>}</td>
         <td style={{ minWidth: 420 }}><Draft id={o.id} body={o.body} /></td></tr>)}
     </tbody></table></div>}
 
