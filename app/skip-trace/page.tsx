@@ -55,7 +55,7 @@ export default async function SkipTrace() {
       {ready.rows.length === 0 && <tr><td colSpan={6} className="muted">Nothing ready yet.</td></tr>}
       {ready.rows.map((r) => <tr key={r.address_norm}>
         <td><b>{title(r.address_norm)}</b></td>
-        <td>{r.why}<div className="muted">{r.status} · {r.last_seen}</div></td>
+        <td><span className={`tag ai-${r.ai_tier}`} title={r.ai_reasons}>AI {r.ai_tier} · {r.ai_score}</span> {r.why}<div className="muted">{r.status} · {r.last_seen}</div></td>
         <td>{r.owner}{r.absentee && <div className="muted">absentee owner</div>}</td>
         <td>{r.mailing || "–"}</td>
         <td>{r.phones.map((p) => <div key={p.phone}>{fmt(p.phone)} <span className="muted">{p.carrier?.split(" ")[0]}</span></div>)}</td>

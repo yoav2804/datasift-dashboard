@@ -9,11 +9,11 @@ export async function GET(req: Request) {
   const [m] = await select("municipalities", { muni_id: `eq.${muni}`, select: "name,source_id" });
   const source = m?.source_id || muni.toUpperCase();
   const list = `${source}-TX-${new Date().toISOString().slice(0, 10)}`;   // one ID per texting batch; the city's source ID is its prefix
-  const head = ["First Name", "Last Name", "Phone", "Property Address", "City", "State", "Mailing Address", "Phone Rank", "City Record", "Last Inspection", "Absentee", "List", "Source"];
+  const head = ["First Name", "Last Name", "Phone", "Property Address", "City", "State", "Mailing Address", "Phone Rank", "City Record", "Last Inspection", "Absentee", "List", "Source", "AI Tier", "AI Score", "Tags"];
   const lines = [head.map(cell).join(",")];
   for (const r of rows) {
     const [first, ...rest] = r.owner.split(" ");
-    for (const p of r.phones) lines.push([first, rest.join(" "), p.phone, title(r.address_norm), m?.name || "", "MO", r.mailing, p.rank, `${r.why} (${r.status})`, r.last_seen, r.absentee ? "yes" : "no", list, `${source} code violations + Tracerfy`].map(cell).join(","));
+    for (const p of r.phones) lines.push([first, rest.join(" "), p.phone, title(r.address_norm), m?.name || "", "MO", r.mailing, p.rank, `${r.why} (${r.status})`, r.last_seen, r.absentee ? "yes" : "no", list, `${source} code violations + Tracerfy`, r.ai_tier, r.ai_score, `AI-${r.ai_tier},${source}`].map(cell).join(","));
   }
   return new Response(lines.join("\n") + "\n", { headers: { "Content-Type": "text/csv", "Content-Disposition": `attachment; filename="textivo_${list}.csv"` } });
 }
