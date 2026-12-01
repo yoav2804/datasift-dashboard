@@ -81,7 +81,7 @@ const SITES: Record<string, Site> = {
     month: (t) => { const x = t.match(/(20\d{2})-(\d{2})/); return x ? `${x[1]}-${x[2]}` : null; }, parse: parseOverlandTable, parser: "ov-web-1" },
 };
 
-export async function pullWebsite(muniId: string, opts: { only?: string; from?: string } = {}) {
+export async function pullWebsite(muniId: string, opts: { only?: string; from?: string; pdf?: { month: string; b64: string; url?: string } } = {}) {
   const [m] = await select("municipalities", { muni_id: `eq.${muniId}`, select: "muni_id,name,source_id,portal_url,cadence_days,backfill_from" });
   const site = SITES[muniId];
   if (!site) throw new Error("no website reader for " + muniId);
@@ -89,6 +89,7 @@ export async function pullWebsite(muniId: string, opts: { only?: string; from?: 
   const html = site.docs ? "" : await (await fetch(listUrl, { headers: { "user-agent": "Mozilla/5.0 TJ-Capital-DataManager" } })).text();
   const seenUrl = new Set<string>();
   const known = Object.entries(site.docs || {}).map(([ym, id]) => ({ url: new URL(`/DocumentCenter/View/${id}`, base).toString(), title: `${ym} Code Compliance Report` }));
+  if (opts.pdf) known.push({ url: opts.pdf.url || `upload:${opts.pdf.month}`, title: `${opts.pdf.month} Code Compliance Report` });
   const links = [...known, ...Array.from(html.matchAll(site.link)).map((x) => ({ url: new URL(x[1], base).toString(), title: x[2].replace(/\s+/g, " ").trim() }))].filter((l) => !seenUrl.has(l.url.toLowerCase()) && seenUrl.add(l.url.toLowerCase()));
   const from = opts.from || (m.backfill_from ? String(m.backfill_from).slice(0, 7) : "0000-00");
   const have = new Set((await select("muni_files", { muni_id: `eq.${muniId}`, select: "period_month" })).map((f: any) => String(f.period_month).slice(0, 7)));
@@ -97,7 +98,12 @@ export async function pullWebsite(muniId: string, opts: { only?: string; from?: 
     const ym = site.month(l.title);
     if (!ym || ym < from || have.has(ym) || (opts.only && opts.only !== ym)) continue;
     have.add(ym);
-    const buf = Buffer.from(await (await fetch(l.url, { headers: { "user-agent": "Mozilla/5.0 TJ-Capital-DataManager" } })).arrayBuffer());
+    let buf: Buffer;
+    if (opts.pdf && opts.pdf.month === ym) buf = Buffer.from(opts.pdf.b64, "base64");
+    else {
+      try { buf = Buffer.from(await (await fetch(l.url, { headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36", accept: "application/pdf,*/*" } })).arrayBuffer()); }
+      catch (e: any) { done.push({ month: ym, rows: 0, note: "site blocked the server: download manually", url: l.url }); continue; }
+    }
     const rows = site.parse(buf);
     if (!rows.length) { done.push({ month: ym, rows: 0, note: "no rows read" }); continue; }
     const fileId = `${muniId}-${ym}`, listId = `${m.source_id}-${ym}`, now = new Date().toISOString();
@@ -109,7 +115,7 @@ export async function pullWebsite(muniId: string, opts: { only?: string; from?: 
     await upsert("muni_pulls", [{ list_id: listId, muni_id: muniId, period_from: `${ym}-01`, period_to: end, channel: "website", requested_at: now, received_at: now, status: "received", records: rows.length, file_id: fileId, note: l.url }], { onConflict: "list_id" });
     done.push({ month: ym, rows: rows.length, list_id: listId });
   }
-  if (done.length) {
+  if (done.some((d) => d.rows > 0)) {
     const next = new Date(Date.now() + (m.cadence_days || 30) * 864e5).toISOString().slice(0, 10);
     await update("municipalities", { muni_id: `eq.${muniId}` }, { last_received_at: new Date().toISOString(), next_pull_at: next, portal_checked_at: new Date().toISOString() });
   }

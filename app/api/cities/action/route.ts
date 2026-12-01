@@ -44,7 +44,7 @@ export async function POST(req: Request) {
         const next = new Date(Date.now() + (m?.cadence_days || 60) * 864e5).toISOString().slice(0, 10);
         await update("municipalities", { muni_id: `eq.${b.muni_id}` }, { last_received_at: now, next_pull_at: next, updated_at: now }); break;
       }
-      case "pull_website": return NextResponse.json({ ok: true, ...(await pullWebsite(String(b.muni_id))) });
+      case "pull_website": return NextResponse.json({ ok: true, ...(await pullWebsite(String(b.muni_id), { only: b.only, pdf: b.pdf })) });
       case "portal_checked": await update("municipalities", { muni_id: `eq.${b.muni_id}` }, { portal_checked_at: now }); break;
       default: return NextResponse.json({ ok: false, error: "unknown action" }, { status: 400 });
     }
