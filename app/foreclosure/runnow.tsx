@@ -9,5 +9,5 @@ export default function RunNow() {
     setTimeout(() => location.reload(), 4000);
   }
   return (<div style={{ display: "grid", gap: 6, justifyItems: "end" }}><button className="primary" onClick={go} disabled={!!s && !s.startsWith("Done") && !s.startsWith("Error")}>Run now</button>
-    <span className="muted" style={{ maxWidth: 520, textAlign: "right" }}>{s || "Same worker as the schedule. Read + decide only: no traces, no GHL writes yet."}</span></div>);
+    <span className="muted" style={{ maxWidth: 520, textAlign: "right" }}>{s || "Same worker as the schedule. Resolved cases are traced and sent to GHL New Leads; nothing is texted."}</span></div>);
 }

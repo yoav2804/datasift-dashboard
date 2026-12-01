@@ -29,7 +29,7 @@ export default async function Foreclosure() {
   return (<main><Nav on="Foreclosures" />
     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "start", gap: 20 }}>
       <div><h1>Foreclosure intake</h1>
-        <p className="sub">Trustee-sale notices from Missouri Lawyers Media → official parcel → owner. Phase 1: read and decide only. No skip trace, no GHL, no outreach.</p></div>
+        <p className="sub">Trustee-sale notices from Missouri Lawyers Media → official parcel → owner → Tracerfy → GHL Acquisitions · New Leads (tag Foreclosure Lead). No outreach to owners.</p></div>
       <RunNow /></div>
 
     <div className="grid">
