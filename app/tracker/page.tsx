@@ -61,7 +61,7 @@ export default async function Tracker({ searchParams }: { searchParams: { by?: s
       for (const p of rows) prop.set(p.property_id, p);
   // AI rating of city-list doors: does a higher tier really bring more leads per door texted?
   const aiTier = new Map<string, string>();
-  for (const r of await select("muni_ai_priority", { select: "address_norm,ai_tier" }).catch(() => [])) if (!aiTier.has(r.address_norm) || r.ai_tier < aiTier.get(r.address_norm)!) aiTier.set(r.address_norm, r.ai_tier);
+  for (const r of await select("muni_ai_priority", { select: "address_norm,ai_hot" }).catch(() => [])) if (r.ai_hot || !aiTier.has(r.address_norm)) aiTier.set(r.address_norm, r.ai_hot ? "AI-HOT" : "No tag");
   const zinfo = new Map(zips.map((z: any) => [`${z.market_fips}|${z.zip}`, z]));
 
   // primary attribution: the first pull that exported the property
@@ -74,7 +74,7 @@ export default async function Tracker({ searchParams }: { searchParams: { by?: s
     const m = mk.get(p.market_fips) || "Other";
     const z = zinfo.get(`${p.market_fips}|${p.zip}`);
     const at = p.address ? aiTier.get(normAddr(p.address)) : undefined;
-    return { a: at ? `AI ${at}` : "", m, o: (pullOrigin.get(pl) as string) || "provider", sp: (pullProv.get(pl) as string) || "Unknown", so: (pullSrc.get(pl) as string) || "Unknown", l: pr ? `${pr.name} (${marketShort(pr.market_fips)})` : "Test / no list", i: pl || "No list ID", z: `${p.zip || "?"} · ${marketShort(p.market_fips)}${z ? ` · group ${z.zip_group}` : ""}` };
+    return { a: at ? `${at} (city list)` : "", m, o: (pullOrigin.get(pl) as string) || "provider", sp: (pullProv.get(pl) as string) || "Unknown", so: (pullSrc.get(pl) as string) || "Unknown", l: pr ? `${pr.name} (${marketShort(pr.market_fips)})` : "Test / no list", i: pl || "No list ID", z: `${p.zip || "?"} · ${marketShort(p.market_fips)}${z ? ` · group ${z.zip_group}` : ""}` };
   };
   const get = (map: Map<string, Row>, k: string) => { if (!map.has(k)) map.set(k, blank()); return map.get(k)!; };
   for (const e of exported) { const k = keys(e.property_id); for (const r of [all, get(byM, k.m), get(byL, k.l), get(byZ, k.z), get(byP, k.sp), get(byS, k.so), get(byO, k.o), get(byI, k.i), ...(k.a ? [get(byA, k.a)] : [])]) r.sent.add(e.property_id); }
@@ -142,7 +142,7 @@ export default async function Tracker({ searchParams }: { searchParams: { by?: s
     <ZipCoverage />
     <Table title="By market" rows={sort(byM)} label="Market" />
     <Table title="By original source" rows={sort(byS)} label="Source ID · where the list came from (CITY_… = a city)" />
-    <Table title="By AI rating (city lists)" rows={Array.from(byA.entries()).sort((x, y) => x[0].localeCompare(y[0]))} label="AI tier · A = condemned / court / repeat, C = light" extra={(k) => ({ "AI A": "score 60+", "AI B": "30–59", "AI C": "under 30" } as any)[k] || ""} extraLabel="Score" />
+    <Table title="AI-HOT vs the rest (city lists)" rows={Array.from(byA.entries()).sort((x, y) => x[0].localeCompare(y[0]))} label="AI-HOT = the city is pressing the owner (condemned, citation / court, or 4+ failed inspections over 3+ months, still open)" />
     <Table title="By list ID" rows={sort(byI)} label="List ID (pull)" extra={(k) => pullSrc.get(k) || ""} extraLabel="Source" />
     <Table title="By list" rows={sort(byL)} label="List" extra={(k) => dsByList.get(k) ?? ""} />
     <Table title="By ZIP" rows={sort(byZ)} label="ZIP" />
