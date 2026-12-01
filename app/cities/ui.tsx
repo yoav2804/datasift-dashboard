@@ -43,6 +43,7 @@ export function Pull({ m, from, to, open }: { m: any; from: string; to: string; 
       onClick={() => { if (window.confirm(`Mark ${m.name} as requested for ${from} → ${to}?`)) go({ action: "pull_requested", muni_id: m.muni_id, period_from: from, period_to: to }); }}>✉️ Requested</button>}
     {open && <button disabled={busy} className="mini go"
       onClick={() => { const r = window.prompt(`${m.name}: how many records came in? (0 = nothing this period, empty = not counted yet)`, ""); if (r !== null) go({ action: "pull_received", muni_id: m.muni_id, records: r }); }}>✅ Received</button>}
+    {m.channel === "website" && <button disabled={busy} className="mini go" onClick={async () => { setBusy(true); const r = await fetch("/api/cities/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "pull_website", muni_id: m.muni_id }) }).then((x) => x.json()); setBusy(false); window.alert(r.ok ? (r.loaded?.length ? "Loaded: " + r.loaded.map((l: any) => `${l.month} (${l.rows} rows)`).join(", ") : "Nothing new on the website yet.") : "Error: " + r.error); location.reload(); }}>⬇ Pull from website</button>}
     {m.portal_url && <button disabled={busy} className="mini" onClick={() => go({ action: "portal_checked", muni_id: m.muni_id })}>👀 Checked portal</button>}
   </div>;
 }

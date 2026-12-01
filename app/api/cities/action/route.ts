@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { select, update, upsert } from "@/lib/sb";
 import { queuePullRequests } from "@/lib/cities/pulls";
+import { pullWebsite } from "@/lib/cities/reports";
 // Dashboard actions (login cookie via middleware): approve / cancel follow-ups, edit a city profile, set its decision,
 // mark incoming mail as handled, turn automatic sending on/off.
+export const maxDuration = 60;
 export async function POST(req: Request) {
   const b = await req.json().catch(() => ({}));
   const now = new Date().toISOString();
@@ -42,6 +44,7 @@ export async function POST(req: Request) {
         const next = new Date(Date.now() + (m?.cadence_days || 60) * 864e5).toISOString().slice(0, 10);
         await update("municipalities", { muni_id: `eq.${b.muni_id}` }, { last_received_at: now, next_pull_at: next, updated_at: now }); break;
       }
+      case "pull_website": return NextResponse.json({ ok: true, ...(await pullWebsite(String(b.muni_id))) });
       case "portal_checked": await update("municipalities", { muni_id: `eq.${b.muni_id}` }, { portal_checked_at: now }); break;
       default: return NextResponse.json({ ok: false, error: "unknown action" }, { status: 400 });
     }
