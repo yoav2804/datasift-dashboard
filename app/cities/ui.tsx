@@ -43,7 +43,19 @@ export function Pull({ m, from, to, open }: { m: any; from: string; to: string; 
       onClick={() => { if (window.confirm(`Mark ${m.name} as requested for ${from} → ${to}?`)) go({ action: "pull_requested", muni_id: m.muni_id, period_from: from, period_to: to }); }}>✉️ Requested</button>}
     {open && <button disabled={busy} className="mini go"
       onClick={() => { const r = window.prompt(`${m.name}: how many records came in? (0 = nothing this period, empty = not counted yet)`, ""); if (r !== null) go({ action: "pull_received", muni_id: m.muni_id, records: r }); }}>✅ Received</button>}
-    {m.channel === "website" && <button disabled={busy} className="mini go" onClick={async () => { setBusy(true); const r = await fetch("/api/cities/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "pull_website", muni_id: m.muni_id }) }).then((x) => x.json()); setBusy(false); window.alert(r.ok ? (r.loaded?.length ? "Loaded: " + r.loaded.map((l: any) => `${l.month} (${l.rows} rows)`).join(", ") : "Nothing new on the website yet.") : "Error: " + r.error); location.reload(); }}>⬇ Pull from website</button>}
+    {m.channel === "website" && <button disabled={busy} className="mini go" onClick={async () => { setBusy(true); const r = await fetch("/api/cities/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "pull_website", muni_id: m.muni_id }) }).then((x) => x.json()); setBusy(false); window.alert(r.ok ? (r.manual ? "This city blocks automatic downloads. Opening its report page: download the new month and use ⬆ Upload report." : r.loaded?.length ? "Loaded: " + r.loaded.map((l: any) => `${l.month} (${l.rows} rows)`).join(", ") : "Nothing new on the website yet.") : "Error: " + r.error); if (r.manual) window.open(r.url, "_blank"); else location.reload(); }}>⬇ Pull from website</button>}
+    {m.channel === "website" && <label className="mini go" style={{ cursor: "pointer" }} title="Downloaded the monthly PDF yourself? Upload it here and the system reads it">⬆ Upload report
+      <input type="file" accept="application/pdf" multiple style={{ display: "none" }} onChange={async (e) => {
+        const files = Array.from(e.target.files || []); if (!files.length) return; setBusy(true); const out: string[] = [];
+        for (const f of files) {
+          const guess = (f.name.match(/(20\d{2})[-_ ]?(\d{2})/) || []).slice(1, 3).join("-");
+          const month = window.prompt(`${f.name}\nWhich month is this report? (YYYY-MM)`, guess); if (!month) continue;
+          const b64 = await new Promise<string>((ok) => { const rd = new FileReader(); rd.onload = () => ok(String(rd.result).split(",")[1]); rd.readAsDataURL(f); });
+          const r = await fetch("/api/cities/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "pull_website", muni_id: m.muni_id, pdf: { month, b64, url: "upload:" + f.name } }) }).then((x) => x.json()).catch((x) => ({ ok: false, error: String(x) }));
+          out.push(r.ok ? (r.loaded?.length ? r.loaded.map((l: any) => `${l.month}: ${l.rows} rows${l.note ? " (" + l.note + ")" : ""}`).join(", ") : `${month}: already loaded`) : `${month}: error ${r.error}`);
+        }
+        setBusy(false); window.alert(out.join("\n") || "Nothing uploaded."); location.reload();
+      }} /></label>}
     {m.portal_url && <button disabled={busy} className="mini" onClick={() => go({ action: "portal_checked", muni_id: m.muni_id })}>👀 Checked portal</button>}
   </div>;
 }

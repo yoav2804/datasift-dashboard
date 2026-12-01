@@ -33,9 +33,9 @@ function cmaps(all: string[]): Record<number, string> {
   return map;
 }
 
-export function pdfRuns(buf: Buffer): Run[] {
+export function pdfRuns(buf: Buffer, opts: { shiftOnly?: boolean } = {}): Run[] {
   const runs: Run[] = []; let k = 0;
-  const every = streams(buf), cm = cmaps(every);
+  const every = streams(buf), cm = opts.shiftOnly ? {} as Record<number, string> : cmaps(every);
   const hex = (h: string) => { h = h.replace(/[<>\s]/g, ""); let o = ""; for (let i = 0; i + 4 <= h.length; i += 4) { const g = parseInt(h.slice(i, i + 4), 16); o += cm[g] ?? String.fromCharCode(g + 29); } return o; };
   const piece = (q: string) => (q.startsWith("<") ? hex(q) : unesc(q));
   // a page's content can be split across streams in the middle of an operator, so the text streams are read as one

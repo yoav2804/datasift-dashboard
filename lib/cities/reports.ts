@@ -48,8 +48,14 @@ export function parseCodeViolationTable(buf: Buffer): Row[] {
 
 // Overland: "Code Compliance Report" (Crystal/DevExpress). One case per line: EN##-#### | address (+ parcel locator under it) |
 // category | date filed | status (OPEN - ... / CLOSED - ...) | next action | next action date | date closed.
+// Two layouts: Sep 2026 on (… Category | Date Filed | Status) and the older one (Parcel | Date Filed | Category | Date Closed,
+// no status: a close date = closed, none = still open). Some exports carry several fonts whose glyph tables collide, so the
+// text is read both ways (ToUnicode tables / plain glyph shift) and the reading with more case numbers wins.
 export function parseOverlandTable(buf: Buffer): Row[] {
-  const runs = pdfRuns(buf).filter((r) => r.s.trim());
+  const anchors = (rs: { s: string }[]) => rs.filter((r) => /^EN\d{2}-\d{3,5}$/.test(r.s.trim())).length;
+  const a = pdfRuns(buf).filter((r) => r.s.trim()), b = pdfRuns(buf, { shiftOnly: true }).filter((r) => r.s.trim());
+  const runs = anchors(b) > anchors(a) ? b : a;
+  if (runs.some((r) => /^Date Closed$/.test(r.s.trim())) && !runs.some((r) => /^Status$/.test(r.s.trim()))) return parseOverlandOld(runs);
   const rows: any[] = []; let cur: any = null;
   for (const r of runs) {
     const s = r.s.trim();
@@ -63,22 +69,42 @@ export function parseOverlandTable(buf: Buffer): Row[] {
   return rows.filter((c) => c.address && c.filed).map((c, i) => {
     const [m, d, y] = c.filed.split("/").map(Number);
     const st = c.status_raw.toUpperCase();
-    const status = /CONDEMN/.test(st) ? "condemned" : /CITATION|SUMMONS|COURT/.test(st) ? "citation" : /^OPEN/.test(st) ? "fail" : /CLOSED|ABATED|COMPLIED|VOID/.test(st) ? "pass" : st.toLowerCase() || null;
+    const status = /CONDEMN/.test(st) ? "condemned" : /CITATION|SUMMONS|COURT|FINDINGS|HEARING/.test(st) ? "citation" : /^OPEN/.test(st) || !st ? "fail" : /CLOSED|ABATED|COMPLIED|VOID/.test(st) ? "pass" : st.toLowerCase();
     return { source_row: i + 1, address_raw: c.address, address_norm: normAddr(c.address), date: `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`,
       status, violation_type: c.type.replace(/^NA - /, ""), ward: null, parcel_id: c.parcel || null, case_no: c.case_no, status_raw: c.status_raw } as any;
+  });
+}
+
+function parseOverlandOld(runs: { x: number; y: number; s: string }[]): Row[] {
+  const rows: any[] = []; let cur: any = null;
+  for (const r of runs) {
+    const s = r.s.trim();
+    if (/^EN\d{2}-\d{3,5}$/.test(s) && r.x < 80) { cur = { y: r.y, case_no: s, address: "", parcel: "", type: "", filed: "", closed: "" }; rows.push(cur); continue; }
+    if (!cur || Math.abs(r.y - cur.y) > 6) continue;
+    if (r.x >= 100 && r.x < 240) cur.address = (cur.address + " " + s).trim();
+    else if (r.x >= 240 && r.x < 320 && /^\d{2}[A-Z]\d{6}$/.test(s)) cur.parcel = s;
+    else if (r.x >= 320 && r.x < 400 && DATE.test(s)) cur.filed = s;
+    else if (r.x >= 400 && r.x < 680) cur.type = (cur.type + " " + s).trim();
+    else if (r.x >= 680 && DATE.test(s)) cur.closed = s;
+  }
+  return rows.filter((c) => c.address && c.filed).map((c, i) => {
+    const [m, d, y] = c.filed.split("/").map(Number);
+    return { source_row: i + 1, address_raw: c.address, address_norm: normAddr(c.address), date: `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`,
+      status: c.closed ? "pass" : "fail", violation_type: c.type.replace(/^NA - /, ""), ward: null, parcel_id: c.parcel || null, case_no: c.case_no, status_raw: c.closed ? `CLOSED ${c.closed}` : "OPEN" } as any;
   });
 }
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 // Cities whose monthly report is a public PDF. list = the page that links every month; title -> month; parser per layout.
-type Site = { docs?: Record<string, string>; list: (m: any) => string; link: RegExp; month: (title: string) => string | null; parse: (b: Buffer) => Row[]; parser: string };
+type Site = { manual?: boolean; docs?: Record<string, string>; list: (m: any) => string; link: RegExp; month: (title: string) => string | null; parse: (b: Buffer) => Row[]; parser: string };
 const monthName = (t: string) => { const x = t.match(/(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{4})/i); return x ? `${x[2]}-${String(MONTHS.findIndex((m) => m.toLowerCase() === x[1].toLowerCase()) + 1).padStart(2, "0")}` : null; };
 const SITES: Record<string, Site> = {
   "stl-hazelwood": { list: (m) => m.portal_url, link: /href="([^"]*DocumentCenter\/View\/\d+[^"]*)"[^>]*>\s*([^<]*?Code Violations[^<]*)</gi, month: monthName, parse: parseCodeViolationTable, parser: "hz-web-1" },
   // Overland's Document Center tree is loaded by script, so the monthly PDFs are listed here by id (2026 folder, "Code Compliance Reports").
-  "stl-overland": { docs: { "2026-05": "12132", "2026-06": "12314", "2026-07": "12364", "2026-08": "12415", "2026-09": "12443", "2026-10": "12680" }, list: () => "https://www.overlandmo.org/Search?searchPhrase=%22Code%20Compliance%22&perPage=50", link: /href="([^"]*DocumentCenter\/View\/\d+[^"]*)"[^>]*>\s*([^<]*?Code Compliance[^<]*)</gi,
-    month: (t) => { const x = t.match(/(20\d{2})-(\d{2})/); return x ? `${x[1]}-${x[2]}` : null; }, parse: parseOverlandTable, parser: "ov-web-1" },
+  // Overland's site blocks our server, so its reports are downloaded by hand from the Document Center and uploaded on the Cities page.
+  "stl-overland": { manual: true, list: () => "https://www.overlandmo.org/DocumentCenter/Index/484", link: /href="([^"]*DocumentCenter\/View\/\d+[^"]*)"[^>]*>\s*([^<]*?Code Compliance[^<]*)</gi,
+    month: (t) => { const x = t.match(/(20\d{2})-(\d{2})/); return x ? `${x[1]}-${x[2]}` : null; }, parse: parseOverlandTable, parser: "ov-web-2" },
 };
 
 export async function pullWebsite(muniId: string, opts: { only?: string; from?: string; pdf?: { month: string; b64: string; url?: string } } = {}) {
@@ -86,7 +112,9 @@ export async function pullWebsite(muniId: string, opts: { only?: string; from?: 
   const site = SITES[muniId];
   if (!site) throw new Error("no website reader for " + muniId);
   const listUrl = site.list(m); const base = new URL(listUrl);
-  const html = site.docs ? "" : await (await fetch(listUrl, { headers: { "user-agent": "Mozilla/5.0 TJ-Capital-DataManager" } })).text();
+  if (opts.pdf) opts.only = opts.pdf.month;
+  if (site.manual && !opts.pdf) return { manual: true, url: listUrl, found: [], loaded: [] };
+  const html = site.docs || opts.pdf ? "" : await (await fetch(listUrl, { headers: { "user-agent": "Mozilla/5.0 TJ-Capital-DataManager" } })).text();
   const seenUrl = new Set<string>();
   const known = Object.entries(site.docs || {}).map(([ym, id]) => ({ url: new URL(`/DocumentCenter/View/${id}`, base).toString(), title: `${ym} Code Compliance Report` }));
   if (opts.pdf) known.push({ url: opts.pdf.url || `upload:${opts.pdf.month}`, title: `${opts.pdf.month} Code Compliance Report` });
