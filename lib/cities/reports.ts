@@ -72,11 +72,12 @@ export function parseOverlandTable(buf: Buffer): Row[] {
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 // Cities whose monthly report is a public PDF. list = the page that links every month; title -> month; parser per layout.
-type Site = { list: (m: any) => string; link: RegExp; month: (title: string) => string | null; parse: (b: Buffer) => Row[]; parser: string };
+type Site = { docs?: Record<string, string>; list: (m: any) => string; link: RegExp; month: (title: string) => string | null; parse: (b: Buffer) => Row[]; parser: string };
 const monthName = (t: string) => { const x = t.match(/(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{4})/i); return x ? `${x[2]}-${String(MONTHS.findIndex((m) => m.toLowerCase() === x[1].toLowerCase()) + 1).padStart(2, "0")}` : null; };
 const SITES: Record<string, Site> = {
   "stl-hazelwood": { list: (m) => m.portal_url, link: /href="([^"]*DocumentCenter\/View\/\d+[^"]*)"[^>]*>\s*([^<]*?Code Violations[^<]*)</gi, month: monthName, parse: parseCodeViolationTable, parser: "hz-web-1" },
-  "stl-overland": { list: () => "https://www.overlandmo.org/Search?searchPhrase=%22Code%20Compliance%22&perPage=50", link: /href="([^"]*DocumentCenter\/View\/\d+[^"]*)"[^>]*>\s*([^<]*?Code Compliance[^<]*)</gi,
+  // Overland's Document Center tree is loaded by script, so the monthly PDFs are listed here by id (2026 folder, "Code Compliance Reports").
+  "stl-overland": { docs: { "2026-05": "12132", "2026-06": "12314", "2026-07": "12364", "2026-08": "12415", "2026-09": "12443", "2026-10": "12680" }, list: () => "https://www.overlandmo.org/Search?searchPhrase=%22Code%20Compliance%22&perPage=50", link: /href="([^"]*DocumentCenter\/View\/\d+[^"]*)"[^>]*>\s*([^<]*?Code Compliance[^<]*)</gi,
     month: (t) => { const x = t.match(/(20\d{2})-(\d{2})/); return x ? `${x[1]}-${x[2]}` : null; }, parse: parseOverlandTable, parser: "ov-web-1" },
 };
 
@@ -85,9 +86,10 @@ export async function pullWebsite(muniId: string, opts: { only?: string; from?: 
   const site = SITES[muniId];
   if (!site) throw new Error("no website reader for " + muniId);
   const listUrl = site.list(m); const base = new URL(listUrl);
-  const html = await (await fetch(listUrl, { headers: { "user-agent": "Mozilla/5.0 TJ-Capital-DataManager" } })).text();
+  const html = site.docs ? "" : await (await fetch(listUrl, { headers: { "user-agent": "Mozilla/5.0 TJ-Capital-DataManager" } })).text();
   const seenUrl = new Set<string>();
-  const links = Array.from(html.matchAll(site.link)).map((x) => ({ url: new URL(x[1], base).toString(), title: x[2].replace(/\s+/g, " ").trim() })).filter((l) => !seenUrl.has(l.url.toLowerCase()) && seenUrl.add(l.url.toLowerCase()));
+  const known = Object.entries(site.docs || {}).map(([ym, id]) => ({ url: new URL(`/DocumentCenter/View/${id}`, base).toString(), title: `${ym} Code Compliance Report` }));
+  const links = [...known, ...Array.from(html.matchAll(site.link)).map((x) => ({ url: new URL(x[1], base).toString(), title: x[2].replace(/\s+/g, " ").trim() }))].filter((l) => !seenUrl.has(l.url.toLowerCase()) && seenUrl.add(l.url.toLowerCase()));
   const from = opts.from || (m.backfill_from ? String(m.backfill_from).slice(0, 7) : "0000-00");
   const have = new Set((await select("muni_files", { muni_id: `eq.${muniId}`, select: "period_month" })).map((f: any) => String(f.period_month).slice(0, 7)));
   const done: any[] = [];
