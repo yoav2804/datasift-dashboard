@@ -25,11 +25,13 @@ const bool = (v: any) => (v === true || v === "true" || v === 1 || v === "Y" || 
 
 // The next properties to trace for a city: condemned first, then cited, then the most recent; skips anything already traced.
 export async function pickQueue(muni_id: string, limit: number) {
-  const [queue, done, muni] = await Promise.all([
+  const [queue, done, muni, pending] = await Promise.all([
     select("muni_skip_queue", { muni_id: `eq.${muni_id}`, order: "is_condemned.desc,has_citation.desc,last_seen.desc,address_norm.asc" }),
     select("skip_results", { muni_id: `eq.${muni_id}`, select: "address_norm" }),
-    select("municipalities", { muni_id: `eq.${muni_id}`, select: "name" })]);
-  const seen = new Set(done.map((r: any) => r.address_norm));
+    select("municipalities", { muni_id: `eq.${muni_id}`, select: "name" }),
+    select("skip_runs", { muni_id: `eq.${muni_id}`, provider: "eq.tracerfy-advanced", finished_at: "is.null", select: "addresses" })]);
+  // already traced, or sent to Tracerfy and still waiting to be collected
+  const seen = new Set([...done.map((r: any) => r.address_norm), ...pending.flatMap((r: any) => r.addresses || [])]);
   const city = String(muni[0]?.name ?? "").replace(/^(City of|Village of|Town of)\s+/i, "");
   return { city, remaining: queue.filter((q: any) => !seen.has(q.address_norm)).length,
     items: queue.filter((q: any) => !seen.has(q.address_norm)).slice(0, limit)
