@@ -62,3 +62,5 @@ a.portal{display:inline-block;font-size:13px;font-weight:700;padding:4px 10px;bo
 @media (prefers-color-scheme:dark){.band.red{background:#3a1d1b;border-color:#5a2a27}.band.amber{background:#3a2e14;border-color:#5a4720}.band.green{background:#17301f;border-color:#24503a}.band.blue{background:#1a2640;border-color:#2a3d63}.band.purple{background:#2a1f3d;border-color:#40305e}
 .stat.c1{background:#17301f;border-color:#24503a}.stat.c2{background:#3a2e14;border-color:#5a4720}.stat.c3{background:#1a2640;border-color:#2a3d63}.stat.c4{background:#3a1d1b;border-color:#5a2a27}.stat.c5{background:#2a1f3d;border-color:#40305e}}
 .wrap:has(.wide){max-width:1440px}
+
+.tag.ai-A{background:#fde2e1;color:#a4161a;font-weight:700}.tag.ai-B{background:#fff1d6;color:#9a5b00;font-weight:700}.tag.ai-C{background:#e8eef7;color:#3b5578}
