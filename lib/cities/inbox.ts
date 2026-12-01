@@ -12,29 +12,43 @@ const lower = (s: any) => String(s ?? "").toLowerCase();
 const domainsOf = (s: string) => Array.from(new Set((lower(s).match(/[a-z0-9._%+-]+@([a-z0-9.-]+\.[a-z]{2,})/g) || []).map((e) => e.split("@")[1])));
 const WORDNUM: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, fourteen: 14, thirty: 30 };
 
+// Reading rules agreed with John on 2026-12-01 (claude/cities-reading-rules.md). Only the city's own words count:
+// quoted text from our mail is cut first, a PDF is not data unless it is a list, a price inside a PDF is never guessed.
+const QUOTE = /(\n\s*On .{0,200}wrote:|\n\s*From: |\n_{10,}|\n-{3,}\s*Original Message)[\s\S]*$/i;
 export function classify(m: InMsg, direction: "out" | "in") {
-  const s = lower(m.subject), b = lower(m.body).slice(0, 6000), from = lower(m.from);
+  const s = lower(m.subject), own = (m.body || "").replace(QUOTE, ""), b = lower(own).slice(0, 6000), from = lower(m.from);
   const atts = (m.attachments || []).filter((a) => !/^(image\d*|outlook-|signature)/i.test(a.name) && !/\.(png|jpe?g|gif)$/i.test(a.name));
   const ext: any = {};
-  const amounts = Array.from(new Set((m.body.match(/\$\s?\d[\d,]*(\.\d{2})?/g) || []).map((x) => Number(x.replace(/[^\d.]/g, ""))))).filter((x) => x > 0 && x < 100000);
+  const amounts = Array.from(new Set((own.match(/\$\s?\d[\d,]*(\.\d{2})?/g) || []).map((x) => Number(x.replace(/[^\d.]/g, ""))))).filter((x) => x > 0 && x < 100000);
   if (amounts.length) ext.amounts = amounts;
-  const dm = b.match(/(\d+|one|two|three|four|five|six|seven|eight|nine|ten|fourteen|thirty)\s*(?:\(\d+\)\s*)?(business\s+|working\s+)?(day|week|month)s?/);
-  if (dm) { const n = Number(dm[1]) || WORDNUM[dm[1]] || 0; ext.days = dm[3] === "week" ? n * 7 : dm[3] === "month" ? n * 30 : n; ext.days_text = dm[0]; }
-  const hm = b.match(/(\d+(?:\.\d+)?)\s*(?:staff\s*|man\s*|labor\s*|research\s*)?hours?/); if (hm) ext.hours = Number(hm[1]);
-  const rn = (m.subject + " " + m.body.slice(0, 800)).match(/(PRR\d{4}-\d+|#\s?\d{2}-\d{2,6}|request\s+(?:no\.?|number|#)\s*:?\s*([\w-]+))/i); if (rn) ext.request_no = rn[0].replace(/\s+/g, " ");
+  const rate = own.match(/\$\s?(\d+(?:\.\d{2})?)\s*(?:per|an|\/)\s*(?:staff\s+)?hour/i) || own.match(/hourly rate[^$]{0,40}\$\s?(\d+(?:\.\d{2})?)/i);
+  if (rate) ext.rate_per_hour = Number(rate[1]);
+  // turnaround = time to deliver after a request; "logged within N days" and the 3-day Sunshine answer window are not turnaround (rule b)
+  const tm = b.match(/(?:turnaround|deliver(?:ed|y)?|provide[d]?|produc(?:e|tion)|fulfill(?:ed)?)[^.]{0,60}?(\d+|one|two|three|four|five|six|seven|eight|nine|ten|fourteen|thirty)\s*(?:\(\d+\)\s*)?(business\s+|working\s+)?(day|week|month)s?/)
+    || b.match(/(\d+|one|two|three|four|five|six|seven|eight|nine|ten|fourteen|thirty)\s*(?:\(\d+\)\s*)?(business\s+|working\s+)?(day|week|month)s?\s+(?:after|from|to (?:deliver|provide|produce))/);
+  if (tm) { const nn = tm[1], unit = tm[3]; const n = Number(nn) || WORDNUM[nn] || 0; ext.days = unit === "week" ? n * 7 : unit === "month" ? n * 30 : n; ext.days_text = tm[0].slice(-60); }
+  const hm = b.match(/(\d+(?:\.\d+)?)\s*(?:staff\s*|man\s*|labor\s*|research\s*)?hours?\s+of/); if (hm) ext.hours = Number(hm[1]);
+  const rn = (m.subject + " " + own.slice(0, 800)).match(/(PRR\d{4}-\d+|#\s?\d{2}-\d{2,6}|request\s+(?:no\.?|number|#)\s*:?\s*([\w-]+))/i); if (rn) ext.request_no = rn[0].replace(/\s+/g, " ");
   if (atts.length) ext.attachments = atts.map((a) => a.name);
+  if (/no cost|free of charge|at no charge|there is no (cost|charge|fee)/.test(b)) ext.free = true;
+  if (/(contact|available through|maintained by|reach out to|appropriate agency)[^\n]{0,80}(county|fire protection|district|state)/.test(b)) ext.referral = true;
+  const pdfToRead = atts.some((a) => /\.pdf$/i.test(a.name));
+  const dataFile = atts.some((a) => /\.(xlsx?|csv|zip|txt)$/i.test(a.name)) || atts.some((a) => /\.pdf$/i.test(a.name) && /(sheet|report|list|log|violations?|cases?|records)/i.test(a.name) && !/(response|letter|form|invoice|estimate|receipt|w-?9)/i.test(a.name));
+  const payFirst = /once payment|upon (receipt of )?payment|payment (is|must be) (received|made)|payment link|paid (prior|before)|prepa(y|id)|deposit/.test(b);
 
   let kind: string;
-  if (direction === "out") kind = /^re:/i.test(m.subject) && /follow(ing)?[ -]?up/i.test(m.body) ? "follow_up_sent" : /sunshine/i.test(m.subject) ? "request_sent" : "inquiry_sent";
-  else if (/mailer-daemon|postmaster/.test(from) || /undeliverable|delivery status notification|address not found/.test(s)) kind = "bounce";
-  else if (/automatic reply|auto(matic)?[- ]?reply|out of (the )?office|thank you for your email|autoreply/.test(s)) kind = "auto_reply";
-  else if (atts.some((a) => /\.(xlsx?|csv|pdf|zip|txt)$/i.test(a.name) && !/invoice|estimate|receipt|w-?9|form/i.test(a.name))
-        || /please find (the )?attached|attached (are|is) (the )?(records|report|list|data|spreadsheet)|records (are|have been) (released|available|uploaded)|documents have been released/.test(b)) kind = "records";
-  else if (/no (responsive|such) records|does not (maintain|have|keep)|do not (maintain|have|keep) (a |any )?(list|records)|not (a )?record(s)? (we|that we) maintain|unable to provide/.test(b)) kind = "denial";
-  else if (amounts.length || /invoice|estimate(d)? (cost|fee)|deposit|prepay|pre-pay|fee of|cost (will|would) be|research fee/.test(b)) kind = "fee_quote";
-  else if (/has been (submitted|received)|confirmation|online form submittal|we have received your request|request .{0,20}received/.test(s + " " + b.slice(0, 400))) kind = "portal_confirmed";
-  else if (/(submit|file|make) (a |your |the )?(request|records request).{0,40}(through|via|on|at|using) (our|the)|nextrequest|justfoia|govqa|request portal/.test(b)) kind = "portal_required";
+  if (direction === "out") kind = /^re:/i.test(m.subject) && /follow(ing)?[ -]?up/i.test(own) ? "follow_up_sent" : /sunshine/i.test(m.subject) ? "request_sent" : "inquiry_sent";
+  else if (/mailer-daemon|postmaster/.test(from) || /undeliverable|delivery status notification|address not found|message blocked/.test(s)) kind = "bounce";
+  else if (/automatic reply|auto(matic)?[- ]?reply|out of (the )?office|autoreply/.test(s) || /^\W*(thank you for (contacting|your email)|i am (currently )?out of the office)/.test(b.trim())) kind = "auto_reply";
+  else if (/the following form was submitted via your website/.test(b)) kind = "portal_confirmed";           // copy of our own web-form submission
+  else if (payFirst || ((amounts.length || rate) && /(fee|cost|charge|rate|invoice|estimate|per page|per hour|staff time)/.test(b) && !dataFile)) kind = "fee_quote";   // rule g: a PDF that waits for payment is a quote
+  else if (dataFile || /please find (the )?attached (records|report|list|data|spreadsheet)|records (are|have been) (released|available|uploaded)|documents have been released|there were no (citations|violations|cases)/.test(b)) kind = "records";
+  else if (/(list of|provide|send)[^.]{0,40}specific (property )?addresses|does not (maintain|have|keep|track)|do not (maintain|have|keep|track)|no (responsive|such) records|not (a )?record(s)? (we|that we) maintain|unable to provide|does not accommodate/.test(b)) kind = "denial";
+  else if (/(submit|file|make|use)[^.]{0,30}(request|portal)[^.]{0,40}(through|via|on|at|using|link)|nextrequest|justfoia|govqa|mygov|request portal|cannot be fulfilled through email/.test(b)) kind = "portal_required";
+  else if (/has been (submitted|received)|confirm(ing)? receipt|in receipt of your|we have received your request|request .{0,20}received|acknowledge (the )?receipt/.test(s + " " + b.slice(0, 500))) kind = "portal_confirmed";
   else kind = "reply";
+  // rule f: an attached PDF must be read by a person/Claude before the profile is final; keep the message open
+  if (direction === "in" && pdfToRead && kind !== "records") ext.read_attachment = true;
   return { kind, ext };
 }
 
@@ -78,7 +92,8 @@ export async function ingest(msgs: InMsg[]) {
       // learn the office's domain from mail we sent to it
       if (direction === "out") for (const d of domainsOf(`${m.to} ${m.cc || ""}`)) if (!byDomain.has(d) && !/gmail|yahoo|outlook|hotmail/.test(d)) { byDomain.set(d, muni); profile.set(muni, { ...(profile.get(muni) || {}), addDomain: [...(profile.get(muni)?.addDomain || []), d] }); }
       const p = profile.get(muni) || {};
-      if (kind === "fee_quote") { p.decision = "needs_approval"; if (ext.amounts) p.amount = Math.max(...ext.amounts); }
+      if (kind === "fee_quote" && direction === "in") { p.decision = "needs_approval"; if (ext.amounts && !ext.rate_per_hour && ext.amounts.length === 1) p.amount = ext.amounts[0]; }
+      if (ext.free && direction === "in" && kind !== "fee_quote") p.amount = 0;
       if (ext.days && direction === "in") p.days = ext.days;
       if (ext.hours && direction === "in") p.hours = ext.hours;
       if (kind === "portal_required" || kind === "portal_confirmed") p.delivery = "portal";

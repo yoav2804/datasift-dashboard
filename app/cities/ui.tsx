@@ -21,7 +21,7 @@ export function Draft({ id, body }: { id: number; body: string }) {
       <Act label="Cancel" body={{ action: "cancel", id }} />
     </div></div>;
 }
-const F = [["cost_monthly", "Cost per month ($, 0 = free)"], ["turnaround_days", "Days to deliver"], ["staff_hours", "Staff hours"], ["delivery", "Delivery (email / portal / mail)"],
+const F = [["answer_summary", "What they said"], ["next_step", "Next step"], ["cost_monthly", "Cost per request ($, 0 = free)"], ["pay_method", "How we pay"], ["turnaround_days", "Days to deliver"], ["staff_hours", "Staff hours"], ["delivery", "Delivery (email / portal / mail)"],
   ["cost_note", "What they said about cost / time"], ["phone", "Phone"], ["contact_name", "Contact name"], ["portal_url", "Portal link"], ["formats", "Formats (xlsx, pdf…)"], ["notes", "Notes"]] as const;
 export function Profile({ m }: { m: any }) {
   const [v, setV] = useState<any>(Object.fromEntries(F.map(([k]) => [k, m[k] ?? ""])));

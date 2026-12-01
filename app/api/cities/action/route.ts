@@ -16,7 +16,7 @@ export async function POST(req: Request) {
         await upsert("app_settings", [{ key: "cities.followup", value: { ...(r?.value || {}), auto_send: !!b.on }, updated_at: now }], { onConflict: "key" }); break;
       }
       case "profile": {
-        const allowed = ["cost_monthly", "cost_note", "turnaround_days", "staff_hours", "delivery", "decision", "decision_note", "phone", "contact_name", "tier", "data_types", "formats", "notes", "portal_url"];
+        const allowed = ["cost_monthly", "cost_note", "turnaround_days", "staff_hours", "delivery", "decision", "decision_note", "phone", "contact_name", "tier", "data_types", "formats", "notes", "portal_url", "profile_tier", "answer_summary", "next_step", "pay_method", "categories", "referrals"];
         const patch: any = Object.fromEntries(Object.entries(b.values || {}).filter(([k]) => allowed.includes(k)).map(([k, v]) => [k, v === "" ? null : v]));
         if (patch.cost_monthly != null) patch.cost_monthly = Number(patch.cost_monthly);
         if (patch.turnaround_days != null) patch.turnaround_days = Number(patch.turnaround_days);
