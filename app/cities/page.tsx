@@ -48,7 +48,7 @@ async function City({ m }: { m: any }) {
   const released = open.filter((p: any) => p.ready_at);
   const nextFirst = iso(new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 1)));
   const cover = missing.length ? [missing[0][0], missing[missing.length - 1][1]] : null;
-  const have = cover ? pulls.filter((p: any) => p.period_from >= cover[0] && p.period_to <= cover[1]).map((p: any) => p.period_from.slice(0, 7) + "-01") : [];
+  const have = cover ? pulls.filter((p: any) => p.status === "received" && p.period_from >= cover[0] && p.period_to <= cover[1]).map((p: any) => p.period_from.slice(0, 7) + "-01") : [];
   const req = cover ? requestText(m, cover[0], cover[1], !pulls.length, have) : null;
   const unique = new Set(quals.map((x: any) => x.address_norm)).size;
   const inDs = new Set(matched.map((x: any) => x.address_norm)).size;
