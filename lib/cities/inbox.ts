@@ -30,6 +30,13 @@ export function classify(m: InMsg, direction: "out" | "in") {
   const hm = b.match(/(\d+(?:\.\d+)?)\s*(?:staff\s*|man\s*|labor\s*|research\s*)?hours?\s+of/); if (hm) ext.hours = Number(hm[1]);
   const rn = (m.subject + " " + own.slice(0, 800)).match(/(PRR\d{4}-\d+|#\s?\d{2}-\d{2,6}|request\s+(?:no\.?|number|#)\s*:?\s*([\w-]+))/i); if (rn) ext.request_no = rn[0].replace(/\s+/g, " ");
   if (atts.length) ext.attachments = atts.map((a) => a.name);
+  if (PORTALS.test(m.from)) {
+    const said = m.body.match(/regarding record request #?[\w-]+:?\s*([\s\S]{3,600}?)\s*(?:\*{5,}|\[View Request|View Request)/i);
+    if (said) ext.city_message = said[1].replace(/\s+/g, " ").trim();
+    const bd = b.match(/within\s+(\d+)\s*(?:to|-|–|or)?\s*(\d+)?\s*business days/);
+    if (bd) ext.due_business_days = Number(bd[2] || bd[1]);
+    const no = (m.subject + " " + m.body.slice(0, 600)).match(/#\s?(\d{2}-\d{2,6})/); if (no) ext.portal_ref = no[1];
+  }
   const links = Array.from(new Set((m.body.match(/https?:\/\/[^\s<>()"\]]+\/documents\/\d+[^\s<>()"\]]*/g) || []))); if (links.length) ext.links = links;
   if (/no cost|free of charge|at no charge|there is no (cost|charge|fee)/.test(b)) ext.free = true;
   if (/(contact|available through|maintained by|reach out to|appropriate agency)[^\n]{0,80}(county|fire protection|district|state)/.test(b)) ext.referral = true;
@@ -43,6 +50,12 @@ export function classify(m: InMsg, direction: "out" | "in") {
   else if (/automatic reply|auto(matic)?[- ]?reply|out of (the )?office|autoreply/.test(s) || /^\W*(thank you for (contacting|your email)|i am (currently )?out of the office)/.test(b.trim())) kind = "auto_reply";
   else if (/the following form was submitted via your website/.test(b)) kind = "portal_confirmed";
   else if (PORTALS.test(from) && /document\(?s?\)? (has been |have been )?released|released to requester|records? (is|are) (now )?(ready|available)/.test(s + " " + b.slice(0, 500))) kind = "records_ready";   // portal says the files are up: alert + download links           // copy of our own web-form submission
+  // every other email from a request portal (NextRequest, JustFOIA, ...) is about one request: read which kind it is
+  else if (PORTALS.test(from)) kind =
+    /has been submitted|submitted successfully|request (has been )?received via/.test(s + " " + b.slice(0, 300)) ? "portal_confirmed"
+    : /has been closed|request (is|was) (now )?closed|closed your request/.test(s + " " + b.slice(0, 300)) ? "portal_closed"
+    : /invoice|payment (is )?(due|required)|fee (is|of|estimate)/.test(b) ? "fee_quote"
+    : "portal_message";   // "[External Message Added]": a message from city staff about the request
   else if (payFirst || ((amounts.length || rate) && /(fee|cost|charge|rate|invoice|estimate|per page|per hour|staff time)/.test(b) && !dataFile)) kind = "fee_quote";   // rule g: a PDF that waits for payment is a quote
   else if (dataFile || /please find (the )?attached (records|report|list|data|spreadsheet)|records (are|have been) (released|available|uploaded)|documents have been released|there were no (citations|violations|cases)/.test(b)) kind = "records";
   else if (/(list of|provide|send)[^.]{0,40}specific (property )?addresses|does not (maintain|have|keep|track)|do not (maintain|have|keep|track)|no (responsive|such) records|not (a )?record(s)? (we|that we) maintain|unable to provide|does not accommodate/.test(b)) kind = "denial";
@@ -55,7 +68,7 @@ export function classify(m: InMsg, direction: "out" | "in") {
 }
 
 const EVENT: Record<string, string> = { request_sent: "request_sent", inquiry_sent: "inquiry_sent", follow_up_sent: "follow_up_sent", auto_reply: "auto_reply",
-  portal_confirmed: "portal_confirmed", reply: "reply", fee_quote: "fee_requested", records: "records_received", records_ready: "records_ready", denial: "closed", portal_required: "reply", bounce: "bounce" };
+  portal_confirmed: "portal_confirmed", reply: "reply", fee_quote: "fee_requested", records: "records_received", records_ready: "records_ready", portal_message: "reply", portal_closed: "closed", denial: "closed", portal_required: "reply", bounce: "bounce" };
 
 export async function ingest(msgs: InMsg[]) {
   const munis = await select("municipalities", { select: "muni_id,name,domains,decision,cost_monthly" });
@@ -87,7 +100,7 @@ export async function ingest(msgs: InMsg[]) {
     if (!muni) { out.unmatched++; continue; }
     rows.push({ gmail_id: m.id, thread_id: m.threadId, muni_id: muni ?? null, direction, at: m.date, from_addr: m.from, to_addrs: m.to, cc_addrs: m.cc ?? null,
       subject: m.subject, body: m.body.slice(0, 20000), attachments: m.attachments || [], kind, extracted: ext,
-      handled: ["auto_reply", "portal_confirmed", "request_sent", "inquiry_sent", "follow_up_sent"].includes(kind) });
+      handled: ["auto_reply", "portal_confirmed", "portal_closed", "request_sent", "inquiry_sent", "follow_up_sent"].includes(kind) || (kind === "portal_message" && !!ext.due_business_days) });
     out.new++; out.byKind[kind] = (out.byKind[kind] || 0) + 1;
     if (muni) {
       events.push({ muni_id: muni, at: m.date, kind: EVENT[kind], subject: m.subject, ref: m.id, detail: [ext.request_no, ext.amounts && `$${ext.amounts.join(", $")}`, ext.days_text, ext.attachments?.join(", ")].filter(Boolean).join(" · ") || null });
@@ -105,12 +118,23 @@ export async function ingest(msgs: InMsg[]) {
   }
   if (rows.length) await upsert("muni_messages", rows, { onConflict: "gmail_id" });
   if (events.length) await upsert("muni_events", events);
-  // a portal released the files: mark the open pull as ready, with the download links, so the Cities page alerts us
-  for (const r of rows.filter((x) => x.kind === "records_ready" && x.muni_id)) {
-    const no = String(r.extracted?.request_no || "").replace(/[^\d-]/g, "").replace(/^-+/, "");
-    const open = await select("muni_pulls", { muni_id: `eq.${r.muni_id}`, status: "eq.requested", order: "requested_at.desc" });
-    const hit = open.find((p: any) => no && String(p.note || "").includes(no)) || (no ? null : open[0]);
-    if (hit) await update("muni_pulls", { list_id: `eq.${hit.list_id}` }, { ready_at: r.at, download_urls: r.extracted?.links || [], portal_ref: no || null });
+  // Portal emails update the request they are about (matched by the portal's request number, e.g. #26-749):
+  //   submitted -> confirmed · staff message -> last message (+ "received, answer within N business days" -> due date)
+  //   document released -> files waiting on the portal, with the download links · closed -> closed
+  for (const r of rows.filter((x) => ["portal_confirmed", "portal_message", "records_ready", "portal_closed", "fee_quote"].includes(x.kind) && x.muni_id && x.extracted?.portal_ref)) {
+    const no = r.extracted.portal_ref;
+    const mine = await select("muni_pulls", { muni_id: `eq.${r.muni_id}`, order: "requested_at.desc" });
+    let hit = mine.find((p: any) => p.portal_ref === no || String(p.note || "").includes(no));
+    // a request John has not recorded yet: attach it to the newest open request without a number
+    if (!hit && r.kind === "portal_confirmed") hit = mine.find((p: any) => p.status === "requested" && !p.portal_ref);
+    if (!hit) continue;
+    const patch: any = { portal_ref: no };
+    if (r.kind === "portal_confirmed") patch.confirmed_at = r.at;
+    if (r.kind === "portal_message" || r.kind === "fee_quote") { patch.last_city_message = r.extracted.city_message || r.subject; patch.last_city_message_at = r.at;
+      if (r.extracted.due_business_days) { patch.acknowledged_at = r.at; patch.due_by = addBusinessDays(r.at, r.extracted.due_business_days); } }
+    if (r.kind === "records_ready") { patch.ready_at = r.at; patch.download_urls = r.extracted.links || []; }
+    if (r.kind === "portal_closed") patch.closed_at = r.at;
+    await update("muni_pulls", { list_id: `eq.${hit.list_id}` }, patch);
   }
   for (const [id, p] of Array.from(profile)) {
     const cur = munis.find((m: any) => m.muni_id === id); const patch: any = {};
@@ -123,4 +147,11 @@ export async function ingest(msgs: InMsg[]) {
     if (Object.keys(patch).length) await update("municipalities", { muni_id: `eq.${id}` }, { ...patch, updated_at: new Date().toISOString() });
   }
   return out;
+}
+
+// N business days after a date (weekends skipped; city holidays are not known, so this can be a day or two early)
+export function addBusinessDays(from: string, n: number) {
+  const d = new Date(from); let left = n;
+  while (left > 0) { d.setUTCDate(d.getUTCDate() + 1); const w = d.getUTCDay(); if (w !== 0 && w !== 6) left--; }
+  return d.toISOString().slice(0, 10);
 }

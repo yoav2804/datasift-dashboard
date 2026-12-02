@@ -77,8 +77,15 @@ async function City({ m }: { m: any }) {
 
       <div className="stat" style={open.length && !released.length ? { borderColor: "#d68910" } : {}}>
         <div className="muted" style={{ marginTop: 0 }}>⏳ Requests open</div>
-        {open.length ? open.map((p: any) => { const age = daysSince(p.requested_at) ?? 0;
-          return <div key={p.list_id} style={{ marginTop: 6 }}><b>{p.list_id}</b> {p.portal_ref && <>#{p.portal_ref}</>}<div className="muted">{fmt(p.period_from)} – {fmt(p.period_to)} · asked {fmt(p.requested_at)} ({age} days){age > 5 && !p.ready_at ? " · ⚠️ past the 3-business-day answer: follow up on the portal" : ""}</div></div>; })
+        {open.length ? open.map((p: any) => { const t = iso(new Date());
+          const due = p.due_by || null, late = due ? t > due : (daysSince(p.requested_at) ?? 0) > 14;
+          return <div key={p.list_id} style={{ marginTop: 8 }}><b>{p.list_id}</b> {p.portal_ref && <>#{p.portal_ref}</>}
+            <div className="muted">{fmt(p.period_from)} – {fmt(p.period_to)} · asked {fmt(p.requested_at)}</div>
+            <div style={{ fontSize: 13 }}>{p.confirmed_at ? <>✅ submitted, confirmed by the portal {fmt(p.confirmed_at)}</> : <span className="muted">○ no submission email yet</span>}</div>
+            {p.acknowledged_at && <div style={{ fontSize: 13 }}>✅ city received it {fmt(p.acknowledged_at)} · answer due by <b>{fmt(due)}</b></div>}
+            {p.last_city_message && <div className="muted" style={{ fontSize: 12 }}>💬 {fmt(p.last_city_message_at)}: “{String(p.last_city_message).slice(0, 180)}”</div>}
+            {late && <div style={{ fontSize: 13, color: "#c0392b" }}>⚠️ {due ? `past the date they gave (${fmt(due)})` : "no answer in 14 days"}: follow up on the portal</div>}
+          </div>; })
           : <div className="muted">None.</div>}
       </div>
 
