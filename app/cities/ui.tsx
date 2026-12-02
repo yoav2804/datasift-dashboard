@@ -74,3 +74,13 @@ export function CopyRequest({ subject, body, url }: { subject: string; body: str
     <details style={{ display: "inline" }}><summary className="muted" style={{ cursor: "pointer" }}>see text</summary><div className="muted" style={{ fontSize: 12 }}><b>{subject}</b></div><pre style={{ whiteSpace: "pre-wrap", fontSize: 12, maxWidth: 640 }}>{body}</pre></details>
   </span>;
 }
+
+// After submitting the request on the city's portal: record it (with the portal's request number) so the page tracks it.
+export function Requested({ muni, from, to }: { muni: string; from: string; to: string }) {
+  const [done, setDone] = useState("");
+  return done ? <span className="mini">✅ {done}</span> : <button className="mini" onClick={async () => {
+    const ref = window.prompt(`Request submitted for ${from} – ${to}?\nType the portal's request number (e.g. 26-801):`, ""); if (ref === null) return;
+    const r = await fetch("/api/cities/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "pull_requested", muni_id: muni, period_from: from, period_to: to, ref: ref.trim() || null, note: ref.trim() ? `NextRequest #${ref.trim()}` : "submitted on the portal" }) }).then((x) => x.json());
+    if (r.ok) { setDone("recorded"); location.reload(); } else window.alert("Error: " + r.error);
+  }}>✉️ I submitted it</button>;
+}

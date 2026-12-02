@@ -33,7 +33,10 @@ export async function POST(req: Request) {
         const [m] = await select("municipalities", { muni_id: `eq.${b.muni_id}`, select: "muni_id,source_id,channel" });
         if (!m?.source_id) throw new Error("city has no source id");
         const from = String(b.period_from), to = String(b.period_to);
-        await upsert("muni_pulls", [{ list_id: `${m.source_id}-${from.slice(0, 7)}`, muni_id: m.muni_id, period_from: from, period_to: to, channel: m.channel || "email", requested_at: now, status: "requested", note: b.note || null }], { onConflict: "list_id" });
+        // a list ID is never reused: name it by the month the period ends; add a letter if that month already has a list
+        const taken = new Set((await select("muni_pulls", { muni_id: `eq.${m.muni_id}`, select: "list_id" })).map((p: any) => p.list_id));
+        let lid = `${m.source_id}-${to.slice(0, 7)}`; for (const x of "BCDEFG") { if (!taken.has(lid)) break; lid = `${m.source_id}-${to.slice(0, 7)}${x}`; }
+        await upsert("muni_pulls", [{ list_id: lid, muni_id: m.muni_id, period_from: from, period_to: to, channel: m.channel || "email", requested_at: now, status: "requested", note: b.note || null, portal_ref: b.ref || null }], { onConflict: "list_id" });
         await update("municipalities", { muni_id: `eq.${m.muni_id}` }, { last_requested_at: now, updated_at: now }); break;
       }
       case "pull_received": {
