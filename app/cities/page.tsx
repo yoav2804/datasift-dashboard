@@ -16,6 +16,7 @@ const n = (v: any) => (v ?? 0).toLocaleString();
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 const day = (s: string, k: number) => iso(new Date(new Date(s + "T12:00:00Z").getTime() + k * 864e5));
 const fmt = (s?: string | null) => s ? new Date(String(s).slice(0, 10) + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }) : "–";
+const monthName = (s: string) => new Date(s.slice(0, 7) + "-15T12:00:00Z").toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
 const daysSince = (s?: string | null) => s ? Math.floor((Date.now() - new Date(s).getTime()) / 864e5) : null;
 const GROUP = (m: any) => m.decision === "approved" || /paid/.test(m.profile_tier || "") ? "C" : m.channel === "website" && m.muni_id !== "stl-overland" ? "A" : "B";
 const GROUP_NAME: Record<string, string> = { A: "Free · the system pulls it", B: "Free · we request or download it", C: "Paid" };
@@ -50,6 +51,13 @@ async function City({ m }: { m: any }) {
   const cover = missing.length ? [missing[0][0], missing[missing.length - 1][1]] : null;
   const have = cover ? pulls.filter((p: any) => p.status === "received" && p.period_from >= cover[0] && p.period_to <= cover[1]).map((p: any) => p.period_from.slice(0, 7) + "-01") : [];
   const req = cover ? requestText(m, cover[0], cover[1], !pulls.length, have) : null;
+  // website cities: the month after the newest report we hold is expected ~5 weeks after it ends; older gaps can only be asked by email
+  const lastHeld = pulls.filter((p: any) => p.status === "received").map((p: any) => p.period_from).sort().pop() || null;
+  const nextMonth = lastHeld ? iso(new Date(Date.UTC(+lastHeld.slice(0, 4), +lastHeld.slice(5, 7), 1))) : null;
+  const expected = nextMonth ? { month: nextMonth, by: day(iso(new Date(Date.UTC(+nextMonth.slice(0, 4), +nextMonth.slice(5, 7), 0))), 35) } : null;
+  const expectedLate = !!expected && iso(today) > expected.by;
+  const oldGaps = missing.filter(([x]) => !nextMonth || x < nextMonth);
+  const gapReq = oldGaps.length ? requestText(m, oldGaps[0][0], oldGaps[oldGaps.length - 1][1], false, pulls.filter((p: any) => p.status === "received" && p.period_from >= oldGaps[0][0] && p.period_to <= oldGaps[oldGaps.length - 1][1]).map((p: any) => p.period_from.slice(0, 7) + "-01")) : null;
   const unique = new Set(quals.map((x: any) => x.address_norm)).size;
   const inDs = new Set(matched.map((x: any) => x.address_norm)).size;
   const phones = ready.rows.reduce((s, r) => s + r.phones.length, 0);
@@ -65,6 +73,29 @@ async function City({ m }: { m: any }) {
       <ol style={{ margin: "6px 0 0 18px" }}>{(m.playbook || []).map((t: string, i: number) => <li key={i}>{t}</li>)}</ol></details>
 
     {/* what needs doing now */}
+    {m.channel === "website" ? <>
+    <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(260px,1fr))" }}>
+      <div className="stat">
+        <div className="muted" style={{ marginTop: 0 }}>🌐 City website</div>
+        <div style={{ marginTop: 6 }}>The system checks the page every day and loads a new report by itself.</div>
+        <div className="muted">Newest report we have: <b>{lastHeld ? monthName(lastHeld) : "–"}</b></div>
+        <div style={{ marginTop: 8, display: "flex", gap: 8, flexWrap: "wrap" }}><Pull m={m} from={lastMonthEnd} to={lastMonthEnd} open={false} website /><Upload m={m} /></div>
+      </div>
+      <div className="stat" style={expectedLate ? { borderColor: "#c0392b" } : {}}>
+        <div className="muted" style={{ marginTop: 0 }}>📅 Next report</div>
+        {expected ? <><div style={{ marginTop: 6 }}><b>{monthName(expected.month)}</b> · expected by {fmt(expected.by)}</div>
+          <div className="muted">{expectedLate ? "⚠️ late: not on the website yet. Check the page, or ask by email." : "Not published yet. It loads by itself when it appears."}</div></> : <div className="muted">–</div>}
+      </div>
+      <div className="stat" style={oldGaps.length ? { borderColor: "#d68910" } : {}}>
+        <div className="muted" style={{ marginTop: 0 }}>🕳 Missing months</div>
+        {oldGaps.length ? <>{oldGaps.map(([x, y]) => <div key={x} style={{ marginTop: 6 }}><b>{fmt(x)} – {fmt(y)}</b> <span className="muted">· no longer on the website</span></div>)}
+          {gapReq && <div style={{ marginTop: 8, display: "grid", gap: 6, justifyItems: "start" }}>
+            <CopyRequest subject={gapReq.subject} body={gapReq.body} url={`mailto:${m.email_to || ""}?subject=${encodeURIComponent(gapReq.subject)}&body=${encodeURIComponent(gapReq.body)}`} label="✉️ Ask by email (opens your mail)" />
+            <Requested muni={m.muni_id} from={oldGaps[0][0]} to={oldGaps[oldGaps.length - 1][1]} label="✉️ I sent it" /></div>}</>
+          : <div className="muted" style={{ marginTop: 6 }}>None. Every month since {fmt(start)} is in.</div>}
+      </div>
+    </div>
+    </> : <>
     <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(260px,1fr))" }}>
       <div className="stat" style={released.length ? { borderColor: "#c0392b" } : {}}>
         <div className="muted" style={{ marginTop: 0 }}>📬 Released by the city</div>
@@ -101,6 +132,7 @@ async function City({ m }: { m: any }) {
       </div>
     </div>
 
+    </>}
     {/* every list from this city, with growth against the earlier lists */}
     <h3 style={{ marginTop: 18 }}>Lists from {m.name} <span className="muted">· parent list: {m.name} code violations</span></h3>
     <div className="tablewrap"><table><thead><tr><th>List ID</th><th>Period</th><th>Request</th><th>Requested</th><th>Received</th><th>Records</th><th>Doors</th><th>New doors</th><th>Growth</th><th>Status</th></tr></thead><tbody>

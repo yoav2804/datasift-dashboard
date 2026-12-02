@@ -35,17 +35,17 @@ export function Profile({ m }: { m: any }) {
 }
 
 // The pull cycle buttons on each city's row
-export function Pull({ m, from, to, open }: { m: any; from: string; to: string; open: boolean }) {
+export function Pull({ m, from, to, open, website }: { m: any; from: string; to: string; open: boolean; website?: boolean }) {
   const [busy, setBusy] = useState(false);
   const go = async (body: any) => { setBusy(true); await act(body); setBusy(false); };
   return <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-    {!open && <button disabled={busy} className="mini" title={`Records for ${from} to ${to}`}
+    {!open && !website && <button disabled={busy} className="mini" title={`Records for ${from} to ${to}`}
       onClick={() => { if (window.confirm(`Mark ${m.name} as requested for ${from} → ${to}?`)) go({ action: "pull_requested", muni_id: m.muni_id, period_from: from, period_to: to }); }}>✉️ Requested</button>}
     {open && <button disabled={busy} className="mini go"
       onClick={() => { const r = window.prompt(`${m.name}: how many records came in? (0 = nothing this period, empty = not counted yet)`, ""); if (r !== null) go({ action: "pull_received", muni_id: m.muni_id, records: r }); }}>✅ Received</button>}
-    {m.channel === "website" && <button disabled={busy} className="mini go" onClick={async () => { setBusy(true); const r = await fetch("/api/cities/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "pull_website", muni_id: m.muni_id }) }).then((x) => x.json()); setBusy(false); window.alert(r.ok ? (r.manual ? "This city blocks automatic downloads. Opening its report page: download the new month and use ⬆ Upload report." : r.loaded?.length ? "Loaded: " + r.loaded.map((l: any) => `${l.month} (${l.rows} rows)`).join(", ") : "Nothing new on the website yet.") : "Error: " + r.error); if (r.manual) window.open(r.url, "_blank"); else location.reload(); }}>⬇ Pull from website</button>}
-    {["website", "portal"].includes(m.channel) && <Upload m={m} />}
-    {m.portal_url && <button disabled={busy} className="mini" onClick={() => go({ action: "portal_checked", muni_id: m.muni_id })}>👀 Checked portal</button>}
+    {m.channel === "website" && <button disabled={busy} className="mini go" onClick={async () => { setBusy(true); const r = await fetch("/api/cities/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "pull_website", muni_id: m.muni_id }) }).then((x) => x.json()); setBusy(false); window.alert(r.ok ? (r.manual ? "This city blocks automatic downloads. Opening its report page: download the new month and use ⬆ Upload report." : r.loaded?.length ? "Loaded: " + r.loaded.map((l: any) => `${l.month} (${l.rows} rows)`).join(", ") : "Nothing new on the website yet.") : "Error: " + r.error); if (r.manual) window.open(r.url, "_blank"); else location.reload(); }}>⬇ {website ? "Check the website now" : "Pull from website"}</button>}
+    {!website && ["website", "portal"].includes(m.channel) && <Upload m={m} />}
+    {!website && m.portal_url && <button disabled={busy} className="mini" onClick={() => go({ action: "portal_checked", muni_id: m.muni_id })}>👀 Checked portal</button>}
   </div>;
 }
 
@@ -67,20 +67,20 @@ export function Upload({ m, label = "⬆ Upload report" }: { m: any; label?: str
 }
 
 // The request text for a portal city, ready to paste into its form, plus the link to open the portal.
-export function CopyRequest({ subject, body, url }: { subject: string; body: string; url: string }) {
+export function CopyRequest({ subject, body, url, label = "📋 Copy request + open portal" }: { subject: string; body: string; url: string; label?: string }) {
   const [done, setDone] = useState(false);
   return <span style={{ display: "inline-flex", gap: 6 }}>
-    <button className="mini go" onClick={async () => { await navigator.clipboard.writeText(body); setDone(true); window.open(url, "_blank"); }}>{done ? "✅ copied, portal opened" : "📋 Copy request + open portal"}</button>
+    <button className="mini go" onClick={async () => { await navigator.clipboard.writeText(body); setDone(true); window.open(url, "_blank"); }}>{done ? "✅ copied and opened" : label}</button>
     <details style={{ display: "inline" }}><summary className="muted" style={{ cursor: "pointer" }}>see text</summary><div className="muted" style={{ fontSize: 12 }}><b>{subject}</b></div><pre style={{ whiteSpace: "pre-wrap", fontSize: 12, maxWidth: 640 }}>{body}</pre></details>
   </span>;
 }
 
 // After submitting the request on the city's portal: record it (with the portal's request number) so the page tracks it.
-export function Requested({ muni, from, to }: { muni: string; from: string; to: string }) {
+export function Requested({ muni, from, to, label = "✉️ I submitted it" }: { muni: string; from: string; to: string; label?: string }) {
   const [done, setDone] = useState("");
   return done ? <span className="mini">✅ {done}</span> : <button className="mini" onClick={async () => {
     const ref = window.prompt(`Request submitted for ${from} – ${to}?\nType the portal's request number (e.g. 26-801):`, ""); if (ref === null) return;
     const r = await fetch("/api/cities/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "pull_requested", muni_id: muni, period_from: from, period_to: to, ref: ref.trim() || null, note: ref.trim() ? `NextRequest #${ref.trim()}` : "submitted on the portal" }) }).then((x) => x.json());
     if (r.ok) { setDone("recorded"); location.reload(); } else window.alert("Error: " + r.error);
-  }}>✉️ I submitted it</button>;
+  }}>{label}</button>;
 }
