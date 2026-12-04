@@ -4,6 +4,7 @@ import SyncButton from "./sync";
 import Lifecycle from "./lifecycle";
 import { RecyclingTable } from "../recycling";
 import ZipCoverage from "../zipcoverage";
+import CityTracker from "./cities";
 import { loadRecycling } from "@/lib/recycling";
 import type { By } from "@/lib/lifecycle";
 import { marketShort } from "@/lib/lists";
@@ -118,6 +119,7 @@ export default async function Tracker({ searchParams }: { searchParams: { by?: s
           <td>{n(r.ev.qualified.size)}</td><td>{pct(r.ev.qualified.size, q)}</td></tr>; })}
       <tr style={{ fontWeight: 700 }}><td>Total</td><td>{n(mixTot.uploads)}</td><td>{n(mixTot.props)}</td><td>{mixTot.props ? "100%" : "–"}</td><td>{n(all.sent.size)}</td><td></td><td>{n(t)}</td><td></td><td>{n(q)}</td><td></td></tr>
     </tbody></table></div>
+    <CityTracker />
     <Lifecycle by={by} />
     <h2>Skip trace quality</h2>
     <div className="grid">

@@ -1,10 +1,11 @@
 import Nav from "../nav";
 import { select } from "@/lib/sb";
 import { requestText } from "@/lib/cities/pulls";
-import { readyForTextivo } from "@/lib/ready";
+import { waiting } from "@/lib/texting";
 import { pickQueue, CREDITS_PER_HIT } from "@/lib/skiptrace";
 import { Upload, CopyRequest, Requested, Pull } from "./ui";
 import RunButtons from "../skip-trace/run";
+import { SendToTexting } from "../skip-trace/ui";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
@@ -19,6 +20,8 @@ const fmt = (s?: string | null) => s ? new Date(String(s).slice(0, 10) + "T12:00
 const monthName = (s: string) => new Date(s.slice(0, 7) + "-15T12:00:00Z").toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
 const daysSince = (s?: string | null) => s ? Math.floor((Date.now() - new Date(s).getTime()) / 864e5) : null;
 const GROUP = (m: any) => m.decision === "approved" || /paid/.test(m.profile_tier || "") ? "C" : m.channel === "website" && m.muni_id !== "stl-overland" ? "A" : "B";
+const HOW: Record<string, string> = { website: "From the city website", portal: "Request on the city portal", email: "Request by email", web_form: "City web form" };
+const every = (d?: number | null) => !d ? "once a month" : d <= 31 ? "once a month" : d <= 62 ? "every 2 months" : d <= 93 ? "every 3 months" : `every ${d} days`;
 const GROUP_NAME: Record<string, string> = { A: "Free · the system pulls it", B: "Free · we request or download it", C: "Paid" };
 
 // Which days since the start date are not covered by any list (received, requested or empty)? Those are the next request.
@@ -37,7 +40,7 @@ async function City({ m }: { m: any }) {
   const [pulls, growth, ready, q, quals, matched, traced] = await Promise.all([
     select("muni_pulls", { muni_id: `eq.${m.muni_id}`, order: "period_from.asc" }),
     select("muni_batch_growth", { muni_id: `eq.${m.muni_id}` }),
-    readyForTextivo(m.muni_id),
+    waiting(m.muni_id),
     pickQueue(m.muni_id, 100),
     select("muni_qualifying", { muni_id: `eq.${m.muni_id}`, select: "address_norm" }),
     select("muni_matched", { muni_id: `eq.${m.muni_id}`, select: "address_norm" }),
@@ -148,11 +151,11 @@ async function City({ m }: { m: any }) {
 
     {/* from city records to texting */}
     <h3>To texting</h3>
-    <div className="tablewrap"><table><thead><tr><th>Unique doors (open / cited / condemned)</th><th>Already in DataSift</th><th>Owner traced</th><th>Waiting for trace</th><th>Ready to text</th><th>Mobiles</th><th></th></tr></thead><tbody>
+    <div className="tablewrap"><table><thead><tr><th>Unique doors (open / cited / condemned)</th><th>Already in DataSift</th><th>Owner traced</th><th>Waiting for trace</th><th>Ready, not sent yet</th><th>Mobiles</th><th></th></tr></thead><tbody>
       <tr><td>{n(unique)}</td><td>{n(inDs)}</td><td>{n(new Set(traced.map((x: any) => x.address_norm)).size)} <span className="muted">· {n(new Set(traced.filter((x: any) => x.hit).map((x: any) => x.address_norm)).size)} owners found</span></td><td>{n(q.remaining)}</td><td><b>{n(ready.rows.length)}</b> {ready.rows.some((r) => r.ai_hot) && <span className="tag ai-A">{ready.rows.filter((r) => r.ai_hot).length} HOT</span>}</td><td>{n(phones)}</td>
         <td style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
           {q.remaining > 0 && <RunButtons muni={m.muni_id} limit={Math.min(100, q.remaining)} maxCredits={Math.min(100, q.remaining) * CREDITS_PER_HIT} />}
-          {ready.rows.length > 0 && <a className="btn primary" href={`/api/skip-trace/export?muni=${m.muni_id}`}>⬇ CSV for texting ({n(ready.rows.length)} properties)</a>}</td></tr>
+          {ready.rows.length > 0 && <SendToTexting muni={m.muni_id} count={ready.rows.length} phones={phones} />}</td></tr>
     </tbody></table></div>
     <p className="muted">CSV: one row per property. Phone = primary mobile, Phone 2 / Phone 3 = alternates. DNC kept, litigators and landlines out.</p>
   </section>);
@@ -166,6 +169,14 @@ export default async function Cities() {
   return (<main><Nav on="Cities" />
     <h1>Cities</h1>
     <p className="sub">Code-violation lists straight from each city. They never wait for the Sunday pull calendar: a list that arrives is processed and goes to texting as fresh data. Built one city at a time; each city has its own rules.</p>
+    <h2>Every city list, one row each</h2>
+    <div className="tablewrap"><table><thead><tr><th>City</th><th>List</th><th>How we pull it</th><th>How often</th><th>Next due</th><th>Last received</th><th>Where to pull</th></tr></thead><tbody>
+      {on.map((m: any) => { const due = m.next_pull_at && String(m.next_pull_at) <= iso(new Date());
+        return <tr key={m.muni_id}><td><b>{m.name}</b> <span className="lid">{m.source_id}</span></td><td>Code violations</td>
+          <td>{HOW[m.channel] || m.channel || "–"}{/paid/.test(m.profile_tier || "") ? " · paid" : ""}</td><td>{every(m.cadence_days)}</td>
+          <td>{due ? <b style={{ color: "var(--bad, #b00)" }}>{fmt(m.next_pull_at)} · due</b> : fmt(m.next_pull_at)}</td><td>{fmt(m.last_received_at)}</td>
+          <td>{m.portal_url ? <a href={m.portal_url} target="_blank">open page ↗</a> : m.email_to ? <span className="muted">email {String(m.email_to).split(",")[0]}</span> : "–"}</td></tr>; })}
+    </tbody></table></div>
     {groups.map(({ k, cities }) => <div key={k}>
       <div className="week">{k} · {GROUP_NAME[k]} <span className="muted">({cities.length})</span></div>
       {cities.map((m: any) => <City key={m.muni_id} m={m} />)}
