@@ -147,7 +147,7 @@ export async function pullWebsite(muniId: string, opts: { only?: string; from?: 
   const seenUrl = new Set<string>();
   const known = Object.entries(site.docs || {}).map(([ym, id]) => ({ url: new URL(`/DocumentCenter/View/${id}`, base).toString(), title: `${ym} Code Compliance Report` }));
   if (opts.pdf) known.push({ url: opts.pdf.url || `upload:${opts.pdf.month}`, title: `${opts.pdf.month} Code Compliance Report` });
-  const links = [...known, ...Array.from(html.matchAll(site.link)).map((x) => ({ url: new URL(x[1], base).toString(), title: x[2].replace(/\s+/g, " ").trim() }))].filter((l) => !seenUrl.has(l.url.toLowerCase()) && seenUrl.add(l.url.toLowerCase()));
+  const links = [...known, ...(html ? Array.from(html.matchAll(site.link)) : []).filter((x) => x[1] && x[2]).map((x) => ({ url: new URL(x[1], base).toString(), title: x[2].replace(/\s+/g, " ").trim() }))].filter((l) => !seenUrl.has(l.url.toLowerCase()) && seenUrl.add(l.url.toLowerCase()));
   const from = opts.from || (m.backfill_from ? String(m.backfill_from).slice(0, 7) : "0000-00");
   const have = new Set((await select("muni_files", { muni_id: `eq.${muniId}`, select: "period_month" })).map((f: any) => String(f.period_month).slice(0, 7)));
   const done: any[] = [];
