@@ -131,7 +131,7 @@ const SITES: Record<string, Site> = {
   // Overland's Document Center tree is loaded by script, so the monthly PDFs are listed here by id (2026 folder, "Code Compliance Reports").
   // Overland's site blocks our server, so its reports are downloaded by hand from the Document Center and uploaded on the Cities page.
   // Berkeley releases a "Case Violation Report" PDF on NextRequest; John downloads it and uploads it on the Cities page.
-  "stl-berkeley": { manual: true, list: (m) => m?.portal_url || "https://cityofberkeleymo.nextrequest.com/", link: /$^/, month: (t) => { const x = t.match(/(20\d{2})-(\d{2})/); return x ? `${x[1]}-${x[2]}` : null; }, parse: parseBerkeleyCaseReport, parser: "bk-case-1" },
+  "stl-berkeley": { manual: true, list: (m) => m?.portal_url || "https://cityofberkeleymo.nextrequest.com/", link: /$^/g, month: (t) => { const x = t.match(/(20\d{2})-(\d{2})/); return x ? `${x[1]}-${x[2]}` : null; }, parse: parseBerkeleyCaseReport, parser: "bk-case-1" },
   "stl-overland": { manual: true, list: () => "https://www.overlandmo.org/DocumentCenter/Index/484", link: /href="([^"]*DocumentCenter\/View\/\d+[^"]*)"[^>]*>\s*([^<]*?Code Compliance[^<]*)</gi,
     month: (t) => { const x = t.match(/(20\d{2})-(\d{2})/); return x ? `${x[1]}-${x[2]}` : null; }, parse: parseOverlandTable, parser: "ov-web-2" },
 };
