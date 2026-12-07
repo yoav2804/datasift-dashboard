@@ -22,6 +22,13 @@ const daysSince = (s?: string | null) => s ? Math.floor((Date.now() - new Date(s
 const GROUP = (m: any) => m.decision === "approved" || /paid/.test(m.profile_tier || "") ? "C" : m.channel === "website" && m.muni_id !== "stl-overland" ? "A" : "B";
 const HOW: Record<string, string> = { website: "From the city website", portal: "Request on the city portal", email: "Request by email", web_form: "City web form" };
 const every = (d?: number | null) => !d ? "once a month" : d <= 31 ? "once a month" : d <= 62 ? "every 2 months" : d <= 93 ? "every 3 months" : `every ${d} days`;
+// What a city's lists are (John, 2026-12-07): the record types we actually received from it, then what the city keeps.
+const PRETTY = (t: string) => t.replace(/_/g, " ").replace(/^311$/, "311 requests").replace(/^./, (c) => c.toUpperCase());
+const keeps = (m: any) => (m.data_types || []).map(PRETTY).join(" · ");
+function received(rows: any[]) {
+  const c = rows.filter((r) => r.is_condemned).length, cit = rows.filter((r) => !r.is_condemned && r.has_citation).length, open = rows.length - c - cit;
+  return [c && `Condemned ${n(c)}`, cit && `Citations ${n(cit)}`, open && `Open violations ${n(open)}`].filter(Boolean).join(" · ");
+}
 const GROUP_NAME: Record<string, string> = { A: "Free · the system pulls it", B: "Free · we request or download it", C: "Paid" };
 
 // Which days since the start date are not covered by any list (received, requested or empty)? Those are the next request.
@@ -137,7 +144,7 @@ async function City({ m }: { m: any }) {
 
     </>}
     {/* every list from this city, with growth against the earlier lists */}
-    <h3 style={{ marginTop: 18 }}>Lists from {m.name} <span className="muted">· parent list: {m.name} code violations</span></h3>
+    <h3 style={{ marginTop: 18 }}>Lists from {m.name} <span className="muted">· parent list: {m.name} · {keeps(m) || "code violations"}</span></h3>
     <div className="tablewrap"><table><thead><tr><th>List ID</th><th>Period</th><th>Request</th><th>Requested</th><th>Received</th><th>Records</th><th>Doors</th><th>New doors</th><th>Growth</th><th>Status</th></tr></thead><tbody>
       {pulls.length === 0 && <tr><td colSpan={10} className="muted">No lists yet.</td></tr>}
       {pulls.map((p: any) => { const x: any = g.get(p.list_id);
@@ -162,17 +169,19 @@ async function City({ m }: { m: any }) {
 }
 
 export default async function Cities() {
-  const [on, parked] = await Promise.all([
+  const [on, parked, quals] = await Promise.all([
     select("municipalities", { onboarded: "eq.true", order: "name.asc" }),
-    select("municipalities", { onboarded: "eq.false", select: "muni_id" })]);
+    select("municipalities", { onboarded: "eq.false", select: "muni_id" }),
+    select("muni_qualifying", { select: "muni_id,is_condemned,has_citation" })]);
   const groups = ["A", "B", "C"].map((k) => ({ k, cities: on.filter((m: any) => GROUP(m) === k) })).filter((x) => x.cities.length);
   return (<main><Nav on="Cities" />
     <h1>Cities</h1>
-    <p className="sub">Code-violation lists straight from each city. They never wait for the Sunday pull calendar: a list that arrives is processed and goes to texting as fresh data. Built one city at a time; each city has its own rules.</p>
+    <p className="sub">Distress lists straight from each city (code violations, citations, condemned, vacant and whatever else the city keeps). They never wait for the Sunday pull calendar: a list that arrives is processed and goes to texting as fresh data. Built one city at a time; each city has its own rules.</p>
     <h2>Every city list, one row each</h2>
     <div className="tablewrap"><table><thead><tr><th>City</th><th>List</th><th>How we pull it</th><th>How often</th><th>Next due</th><th>Last received</th><th>Where to pull</th></tr></thead><tbody>
       {on.map((m: any) => { const due = m.next_pull_at && String(m.next_pull_at) <= iso(new Date());
-        return <tr key={m.muni_id}><td><b>{m.name}</b> <span className="lid">{m.source_id}</span></td><td>Code violations</td>
+        return <tr key={m.muni_id}><td><b>{m.name}</b> <span className="lid">{m.source_id}</span></td><td>{received(quals.filter((q: any) => q.muni_id === m.muni_id)) || <span className="muted">no list yet</span>}
+            {keeps(m) && <div className="muted" style={{ fontSize: 12 }}>They keep: {keeps(m)}</div>}</td>
           <td>{HOW[m.channel] || m.channel || "–"}{/paid/.test(m.profile_tier || "") ? " · paid" : ""}</td><td>{every(m.cadence_days)}</td>
           <td>{due ? <b style={{ color: "var(--bad, #b00)" }}>{fmt(m.next_pull_at)} · due</b> : fmt(m.next_pull_at)}</td><td>{fmt(m.last_received_at)}</td>
           <td>{m.portal_url ? <a href={m.portal_url} target="_blank">open page ↗</a> : m.email_to ? <span className="muted">email {String(m.email_to).split(",")[0]}</span> : "–"}</td></tr>; })}
