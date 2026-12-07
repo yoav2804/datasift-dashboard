@@ -4,6 +4,7 @@
 import { select, upsert, update } from "./sb";
 import { readyForTextivo, ReadyRow } from "./ready";
 import { contactsCsv, ContactInput } from "./contact-export";
+import { postalCity } from "./skiptrace";
 
 const title = (s: string) => s.toLowerCase().replace(/\b([a-z])/g, (m) => m.toUpperCase());
 const MARKET: Record<string, string> = { "29189": "St. Louis County", "29510": "St. Louis City", "29183": "St. Charles County" };
@@ -24,7 +25,7 @@ function contact(r: ReadyRow, m: any, pullId: string): ContactInput {
   const [first, ...rest] = r.owner.split(" ");
   return { propertyKey: `${source}|${r.address_norm}`, first, last: rest.join(" "),
     phones: r.phones.map((p) => ({ phone: p.phone, type: p.type || "Mobile" })),
-    address: title(r.address_norm), city: m?.name || "", state: "MO", zip: r.zip || ((m?.zips || []).length === 1 ? m.zips[0] : ""),
+    address: title(r.address_norm), city: postalCity(m?.name), state: "MO", zip: r.zip || ((m?.zips || []).length === 1 ? m.zips[0] : ""),
     mailing: r.mailing, absentee: r.absentee, record: `${r.why} (${r.status})`, lastInspection: r.last_seen,
     tags: [r.ai_hot ? "AI-HOT" : "", source, r.why === "Condemned" ? "city condemned" : r.why === "Citation" ? "city citation" : "city code violation"], aiReason: r.ai_hot ? r.ai_reasons : "",
     pullId, market: MARKET[m?.county_fips] || "", skipTrace: "Tracerfy (owner trace)", source };

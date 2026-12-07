@@ -10,7 +10,7 @@ export async function GET(req: Request) {
   if (!ok) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   // cities that publish their report on a website: load any new month (Hazelwood posts around the 10th)
   const web: any[] = [];
-  for (const m of await select("municipalities", { channel: "eq.website", portal_url: "not.is.null", decision: "not.in.(red_line,declined)", select: "muni_id" }))
+  for (const m of await select("municipalities", { onboarded: "eq.true", channel: "eq.website", portal_url: "not.is.null", decision: "not.in.(red_line,declined)", select: "muni_id" }))
     try { web.push({ muni: m.muni_id, ...(await pullWebsite(m.muni_id)) }); } catch (e: any) { web.push({ muni: m.muni_id, error: e.message }); }
   return NextResponse.json({ ...(await queueFollowUps()), ...(await queuePullRequests()), web });
 }

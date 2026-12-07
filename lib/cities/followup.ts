@@ -59,6 +59,7 @@ export async function cityStates() {
 export async function queueFollowUps() {
   const R = await rules(); const states = await cityStates(); const rows: any[] = [];
   for (const s of states) {
+    if (!s.m.onboarded) continue;   // John, 2026-12-08: only cities we added by hand (onboarded) get follow-ups
     if (s.state !== "follow_up_due" || s.pendingOutbox.length) continue;
     const thread = s.lastOut; const t = followUpText(s.m.name, s.firstOut.at, thread.subject || "Public records request");
     const to = [thread.to_addrs, thread.cc_addrs].filter(Boolean).join(", ");
