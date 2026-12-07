@@ -32,7 +32,7 @@ export async function pickQueue(muni_id: string, limit: number) {
     select("skip_runs", { muni_id: `eq.${muni_id}`, provider: "eq.tracerfy-advanced", finished_at: "is.null", select: "addresses" })]);
   // already traced, or sent to Tracerfy and still waiting to be collected
   const seen = new Set([...done.map((r: any) => r.address_norm), ...pending.flatMap((r: any) => r.addresses || [])]);
-  const city = String(muni[0]?.name ?? "").replace(/^(City of|Village of|Town of)\s+/i, "");
+  const city = postalCity(muni[0]?.name);
   return { city, remaining: queue.filter((q: any) => !seen.has(q.address_norm)).length,
     items: queue.filter((q: any) => !seen.has(q.address_norm)).slice(0, limit)
       .map((q: any) => ({ ...q, request: { address: title(q.address_norm), city, state: "MO", find_owner: true } })) };
@@ -158,4 +158,9 @@ export async function collectAdvanced(run_id: number) {
   const summary = { hits: results.filter((x) => x.hit).length, phones: phones.length, credits: results.reduce((s, x) => s + x.credits, 0) };
   await update("skip_runs", { run_id: `eq.${run_id}` }, { ...summary, ok: true, finished_at: new Date().toISOString(), sample: { raw_count: recs.length } });
   return { ok: true, ready: true, run_id, ...summary };
+}
+
+// The city name as it appears on a mailing address ("City of Berkeley" -> "Berkeley", "St. Louis City" -> "St. Louis").
+export function postalCity(name?: string | null) {
+  return String(name ?? "").replace(/^(City of|Village of|Town of)\s+/i, "").replace(/^(St\. Louis) City$/i, "$1");
 }
