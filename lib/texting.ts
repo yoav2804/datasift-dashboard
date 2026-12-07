@@ -26,7 +26,7 @@ function contact(r: ReadyRow, m: any, pullId: string): ContactInput {
     phones: r.phones.map((p) => ({ phone: p.phone, type: p.type || "Mobile" })),
     address: title(r.address_norm), city: m?.name || "", state: "MO", zip: r.zip || ((m?.zips || []).length === 1 ? m.zips[0] : ""),
     mailing: r.mailing, absentee: r.absentee, record: `${r.why} (${r.status})`, lastInspection: r.last_seen,
-    tags: [r.ai_hot ? "AI-HOT" : "", source, "city code violation"], aiReason: r.ai_hot ? r.ai_reasons : "",
+    tags: [r.ai_hot ? "AI-HOT" : "", source, r.why === "Condemned" ? "city condemned" : r.why === "Citation" ? "city citation" : "city code violation"], aiReason: r.ai_hot ? r.ai_reasons : "",
     pullId, market: MARKET[m?.county_fips] || "", skipTrace: "Tracerfy (owner trace)", source };
 }
 
