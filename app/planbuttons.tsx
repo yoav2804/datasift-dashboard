@@ -22,3 +22,13 @@ export function CapacityForm({ daily, days }: { daily: number; days: number }) {
     {err && <span className="err">{err}</span>}
   </div>);
 }
+
+// One button per list on the Calendar: puts the list on this week (moves an older planned pull or creates one), then opens its upload.
+export function PullUpload({ k, week, pull }: { k: string; week: string; pull: string }) {
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
+  return (<span>
+    <button className="primary" disabled={busy} onClick={async () => { setBusy(true); setErr("");
+      try { await post({ action: "add", key: k, week }); location.href = `/upload?pull=${encodeURIComponent(pull)}`; } catch (e: any) { setErr(e.message); setBusy(false); } }}>
+      {busy ? "Opening…" : "⬆ Upload file"}</button>
+    {err && <div className="err">{err}</div>}</span>);
+}
