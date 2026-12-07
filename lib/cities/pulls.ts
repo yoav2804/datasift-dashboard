@@ -46,7 +46,7 @@ tj.capital.re@gmail.com`;
 export async function queuePullRequests(today = new Date()) {
   const R = await rules();
   const [cities, pulls, outbox, inbound] = await Promise.all([
-    select("municipalities", { channel: "eq.email", email_to: "not.is.null", select: "muni_id,name,source_id,profile_tier,decision,contact_name,email_to,next_pull_at,backfill_from,cadence_days" }),
+    select("municipalities", { onboarded: "eq.true", channel: "eq.email", email_to: "not.is.null", select: "muni_id,name,source_id,profile_tier,decision,contact_name,email_to,next_pull_at,backfill_from,cadence_days" }),
     select("muni_pulls", { select: "muni_id,status,period_from,period_to" }),
     select("muni_outbox", { kind: "eq.pull_request", status: "in.(draft,approved)", select: "muni_id" }),
     select("muni_messages", { direction: "eq.in", kind: "in.(records,reply,fee_quote)", select: "muni_id,thread_id,at", order: "at.desc" })]);
