@@ -11,6 +11,9 @@ import { contactRow, ContactInput } from "./contact-export";
 import { key, send, all } from "./textivo";
 
 const PARALLEL = 8;
+// Launch rules (Johnny, 2026-12-08): a business owner's first name is "there", so the hook reads "Hey there, ...".
+const BUSINESS = /\b(LLC|L\s?L\s?C|INC|CORP|CORPORATION|COMPANY|CO|TRUST|TRUSTEES?|ESTATE OF|PROPERTIES|HOLDINGS|INVESTMENTS?|GROUP|LP|LLP|LTD|BANK|CHURCH|ASSOCIATION|PARTNERS(HIP)?|REALTY|MANAGEMENT|FUND|AUTHORITY|HOUSING|MINISTRIES|ENTERPRISES?|VENTURES?|CAPITAL|DEVELOPMENT)\b/i;
+export const isBusiness = (first: string, last: string) => BUSINESS.test(`${first} ${last}`);
 const BUDGET_MS = 230e3;   // stop well before the 300 s server limit; the next call picks up where this one stopped
 
 export async function pushBatch(batch_id: string, opts: { resume?: boolean; refresh?: boolean } = {}) {
@@ -38,8 +41,16 @@ export async function pushBatch(batch_id: string, opts: { resume?: boolean; refr
     // refresh = send every contact again (fixes fields on contacts already there; phone is the identity, so nothing doubles)
     const inList = opts.refresh ? new Set<string>() : new Set((await all(k, "/contacts", { listId }, 100)).map((c: any) => String(c.phone)));
     const items = rows.map((r: any) => r.contact as ContactInput);
-    const todo = items.map((c) => contactRow(c)).filter((r) => r.Phone && !inList.has(r.Phone));
+    // opted out anywhere in Textivo (PASS / STOP / legal) = never texted again: not added to any new list
+    const optedOut = new Set((await all(k, "/opt-outs")).map((o: any) => String(o.phone)));
+    const all_ = items.map((c) => contactRow(c));
+    const skippedOptOut = all_.filter((r) => r.Phone && optedOut.has(r.Phone)).length;
+    const todo = all_.filter((r) => r.Phone && !inList.has(r.Phone) && !optedOut.has(r.Phone));
     const noPhone = items.filter((c) => !contactRow(c).Phone).length;
+    const owners = new Set(all_.filter((r) => r.Phone).map((r) => r.Phone));
+    const multi = new Map<string, number>(); for (const r of all_) if (r.Phone) multi.set(r.Phone, (multi.get(r.Phone) || 0) + 1);
+    const collapsed = { owners: Array.from(multi.values()).filter((n) => n > 1).length, properties: Array.from(multi.values()).filter((n) => n > 1).reduce((s, n) => s + n, 0) };
+    const business = all_.filter((r) => isBusiness(r["First Name"], r["Last Name"])).length;
     const failed: { phone: string; error: string }[] = []; let added = 0, created = 0, more = false;
     const t0 = Date.now();
     // a few at a time; each block of contacts joins the list right away, so progress is never lost
@@ -49,8 +60,10 @@ export async function pushBatch(batch_id: string, opts: { resume?: boolean; refr
       for (let j = 0; j < block.length; j += PARALLEL) {
         await Promise.all(block.slice(j, j + PARALLEL).map(async (r) => {
           try {
+            const biz = isBusiness(r["First Name"], r["Last Name"]);
             const res = await send(k, "POST", "/contacts", {
-              phone: r.Phone, firstName: r["First Name"] || undefined, lastName: r["Last Name"] || undefined,
+              phone: r.Phone, firstName: biz || !r["First Name"] ? "there" : r["First Name"], lastName: biz ? undefined : r["Last Name"] || undefined,
+              company: biz ? `${r["First Name"]} ${r["Last Name"]}`.trim() : undefined,
               city: r.City || undefined, state: r.State || undefined, postalCode: r["Postal Code"] || undefined,
               leadSource: `Data Manager · ${r["DS Source"]}`,
               propertyAddress: r.Address,   // a plain street line ("932 Russell"): it fills {{property_address}} in the texts
@@ -65,11 +78,12 @@ export async function pushBatch(batch_id: string, opts: { resume?: boolean; refr
         }));
       }
       if (ids.length) { const j = await send(k, "POST", `/lists/${listId}/contacts`, { contactIds: ids }); added += Number(j?.data?.added ?? ids.length); created += ids.length; }
-      await update("texting_batches", { batch_id: `eq.${batch_id}` }, { push_counts: { properties: items.length, in_list: inList.size + added, failed: failed.length, no_phone: noPhone } });
+      await update("texting_batches", { batch_id: `eq.${batch_id}` }, { push_counts: { properties: items.length, owners: owners.size, in_list: inList.size + added, failed: failed.length, no_phone: noPhone } });
     }
 
-    const inListNow = opts.refresh ? Number(b.push_counts?.in_list ?? b.push_counts?.contacts ?? added) : inList.size + added;
-    const counts = { properties: items.length, contacts: inListNow, in_list: inListNow, this_call: created, failed: failed.length, no_phone: noPhone, failed_sample: failed.slice(0, 10) };
+    const inListNow = opts.refresh ? Math.max(added, Number(b.push_counts?.in_list ?? b.push_counts?.contacts ?? 0)) : inList.size + added;
+    const counts = { properties: items.length, owners: owners.size, contacts: inListNow, in_list: inListNow, this_call: created, failed: failed.length, no_phone: noPhone,
+      skipped_opted_out: skippedOptOut, multi_property_owners: collapsed.owners, multi_owner_properties: collapsed.properties, business_owners: business, failed_sample: failed.slice(0, 10) };
     const status = more ? "pushing" : failed.length === 0 ? "done" : inListNow ? "partial" : "failed";
     await update("texting_batches", { batch_id: `eq.${batch_id}` }, { push_status: status, push_counts: counts, pushed_at: new Date().toISOString(),
       push_error: failed.length ? `${failed.length} contacts were not accepted (first: ${failed[0].phone}: ${failed[0].error})` : null });
