@@ -8,10 +8,13 @@ import { rpc, select, upsert, update } from "./sb";
 const BASE = "https://app.textivo.io/api/v1";
 const PAGE = 100;
 
+// 'Data Manager server' = the Owner token with write access (added 2026-12-08); 'textivo_api_key' = the original read-only one.
 export async function key(): Promise<string> {
-  const k = await rpc<string>("app_secret", { p_name: "textivo_api_key" });
-  if (!k) throw new Error("Textivo key not found in Supabase Vault (textivo_api_key)");
-  return k;
+  for (const name of ["Data Manager server", "textivo_api_key"]) {
+    const k = await rpc<string>("app_secret", { p_name: name });
+    if (k) return k;
+  }
+  throw new Error("Textivo key not found in Supabase Vault ('Data Manager server' or textivo_api_key)");
 }
 
 export async function get(k: string, path: string, params: Record<string, string> = {}) {
