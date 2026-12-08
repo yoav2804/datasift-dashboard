@@ -1,18 +1,23 @@
-// Textivo, READ ONLY. Copies campaigns, campaign KPIs, messages, opt-outs, lists, contacts and opportunities
-// into textivo_raw exactly as the API returns them. Nothing is sent to or changed in Textivo (GET requests only).
+// Textivo.
+// SYNC (read only): copies campaigns, campaign KPIs, messages, opt-outs, lists, contacts and opportunities into textivo_raw
+//   exactly as the API returns them. A light version runs when a webhook arrives (live updates).
+// PUSH (lib/textivo-push.ts): writes contacts and list membership only. Nothing here texts anyone or touches a campaign.
 // The API key lives in Supabase Vault as 'textivo_api_key' and is read through the app_secret() function.
 import { rpc, select, upsert, update } from "./sb";
 
 const BASE = "https://app.textivo.io/api/v1";
 const PAGE = 100;
 
-async function key(): Promise<string> {
-  const k = await rpc<string>("app_secret", { p_name: "textivo_api_key" });
-  if (!k) throw new Error("Textivo key not found in Supabase Vault (textivo_api_key)");
-  return k;
+// 'Data Manager server' = the Owner token with write access (added 2026-12-08); 'textivo_api_key' = the original read-only one.
+export async function key(): Promise<string> {
+  for (const name of ["Data Manager server", "textivo_api_key"]) {
+    const k = await rpc<string>("app_secret", { p_name: name });
+    if (k) return k;
+  }
+  throw new Error("Textivo key not found in Supabase Vault ('Data Manager server' or textivo_api_key)");
 }
 
-async function get(k: string, path: string, params: Record<string, string> = {}) {
+export async function get(k: string, path: string, params: Record<string, string> = {}) {
   const qs = new URLSearchParams(params).toString();
   const r = await fetch(`${BASE}${path}${qs ? `?${qs}` : ""}`, { headers: { "X-API-Key": k, Accept: "application/json" }, cache: "no-store" });
   if (!r.ok) throw new Error(`Textivo ${path}: ${r.status} ${(await r.text()).slice(0, 300)}`);
@@ -20,7 +25,7 @@ async function get(k: string, path: string, params: Record<string, string> = {})
 }
 
 // Every page of a list endpoint (cursor pagination), up to a safety cap.
-async function all(k: string, path: string, params: Record<string, string> = {}, maxPages = 200) {
+export async function all(k: string, path: string, params: Record<string, string> = {}, maxPages = 200) {
   const out: any[] = [];
   let cursor: string | undefined;
   for (let i = 0; i < maxPages; i++) {
@@ -41,14 +46,27 @@ async function store(kind: string, rows: any[]) {
   return rows.length;
 }
 
-export async function syncTextivo() {
-  const [run] = await upsert("textivo_sync_runs", [{ started_at: new Date().toISOString() }], { returning: true });
-  const counts: Record<string, number> = {};
+// Write call (POST / PATCH). Retries rate limits and server hiccups; a 4xx answer is returned as an error at once.
+export async function send(k: string, method: "POST" | "PATCH", path: string, body: any) {
+  for (let i = 0; ; i++) {
+    const r = await fetch(`${BASE}${path}`, { method, headers: { "X-API-Key": k, Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify(body), cache: "no-store" });
+    if (r.ok) return r.json();
+    if ((r.status === 429 || r.status >= 500) && i < 4) { await new Promise((ok) => setTimeout(ok, Number(r.headers.get("retry-after")) * 1000 || 800 * 2 ** i)); continue; }
+    const t = (await r.text()).slice(0, 300);
+    throw new Error(r.status === 403 ? `Textivo refused ${method} ${path} (403): the API key needs write access. ${t}` : `Textivo ${method} ${path}: ${r.status} ${t}`);
+  }
+}
+
+// light = a webhook arrived: only what changes minute to minute (recent messages, opt-outs, pipeline, campaign numbers).
+export async function syncTextivo(opts: { light?: boolean } = {}) {
+  const [run] = await upsert("textivo_sync_runs", [{ started_at: new Date().toISOString(), counts: opts.light ? { light: true } : null }], { returning: true });
+  const counts: Record<string, any> = opts.light ? { light: true } : {};
   try {
     const k = await key();
     // Messages: everything on the first run, then the last 3 days again (late delivery statuses), from the last good run.
     const last = (await select("textivo_sync_runs", { ok: "eq.true", select: "started_at", order: "started_at.desc", limit: "1" }))[0];
-    const since = last ? new Date(new Date(last.started_at).getTime() - 3 * 864e5).toISOString() : undefined;
+    const since = opts.light ? new Date(Date.now() - 864e5).toISOString()
+      : last ? new Date(new Date(last.started_at).getTime() - 3 * 864e5).toISOString() : undefined;
 
     // active and archived campaigns (the archived filter alone returns only archived ones)
     const byId = new Map<string, any>();
@@ -60,9 +78,10 @@ export async function syncTextivo() {
     counts.campaign_kpis = await store("campaign_kpi", kpis);
     counts.messages = await store("message", await all(k, "/messages", since ? { createdAfter: since } : {}, 500));
     counts.opt_outs = await store("opt_out", await all(k, "/opt-outs"));
-    const lists = await all(k, "/lists");
-    counts.lists = await store("list", lists);
-    counts.contacts = await store("contact", await all(k, "/contacts", {}, 500));
+    if (!opts.light) {
+      counts.lists = await store("list", await all(k, "/lists"));
+      counts.contacts = await store("contact", await all(k, "/contacts", {}, 500));
+    }
     counts.pipelines = await store("pipeline", await all(k, "/pipelines"));
     counts.opportunities = await store("opportunity", await all(k, "/opportunities"));
 
@@ -74,4 +93,11 @@ export async function syncTextivo() {
     await update("textivo_sync_runs", { run_id: `eq.${run.run_id}` }, { finished_at: new Date().toISOString(), ok: false, counts, error: String(e.message).slice(0, 1000) });
     throw e;
   }
+}
+
+// A webhook arrived: one light sync at a time, at most every 90 seconds (a burst of replies = one sync).
+export async function syncAfterWebhook() {
+  const recent = (await select("textivo_sync_runs", { started_at: `gte.${new Date(Date.now() - 90e3).toISOString()}`, select: "run_id", limit: "1" }))[0];
+  if (recent) return { skipped: "a sync ran in the last 90 seconds" };
+  return syncTextivo({ light: true });
 }

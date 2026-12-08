@@ -3,7 +3,7 @@ import { select } from "@/lib/sb";
 import { waiting } from "@/lib/texting";
 import { pickQueue, CREDITS_PER_HIT } from "@/lib/skiptrace";
 import RunButtons from "./run";
-import { UploadFile, SendToTexting } from "./ui";
+import { UploadFile, SendToTexting, SendToTextivo } from "./ui";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
@@ -13,6 +13,11 @@ export const maxDuration = 60;
 // where the same file can be downloaded again. Every row keeps the list ID of the pull it came from (DS Pull ID).
 const n = (v: any) => (v ?? 0).toLocaleString();
 const uniq = (rows: any[]) => new Set(rows.map((r: any) => r.address_norm)).size;
+// where the batch is in Textivo: sent by the system (list + count), stopped halfway, or imported by hand from the file
+const pushNote = (b: any) => b.push_status === "done" ? `✅ in Textivo list · ${(b.push_counts?.contacts ?? 0).toLocaleString()} contacts`
+  : b.push_status === "partial" ? `⚠ in Textivo · ${(b.push_counts?.contacts ?? 0).toLocaleString()} contacts, ${b.push_counts?.failed} not accepted`
+  : b.push_status === "failed" ? `✖ not sent: ${String(b.push_error || "").slice(0, 120)}`
+  : b.push_status === "pushing" ? "sending…" : "file (imported by hand)";
 const fmt = (s?: string | null) => s ? new Date(s).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "America/Chicago" }) : "–";
 
 export default async function SkipTrace() {
@@ -44,7 +49,7 @@ export default async function SkipTrace() {
 
   return (<main><Nav on="Skip trace" />
     <h1>City records → texting</h1>
-    <p className="sub">Upload a city's file, trace the owners, download for texting. <b>Downloading for texting = sent</b>: the list moves to the log at the bottom and its properties never go to texting again. Lost the file? Download it again from the log (same file, same list ID).</p>
+    <p className="sub">Upload a city's file, trace the owners, then <b>Send to Textivo</b>: the list appears in Textivo by itself, named by its list ID, one contact per property on its primary phone. Nothing is texted until you launch a campaign there. <b>Send to Textivo or download = sent</b>: the list moves to the log at the bottom and its properties never go to texting again. Lost the file? Download it again from the log (same file, same list ID).</p>
 
     <div className="grid">
       <div className="stat"><div className="big">{n(T.queue)}</div><div className="muted">properties waiting for the owner trace</div></div>
@@ -61,6 +66,7 @@ export default async function SkipTrace() {
         <td style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
           <UploadFile muni={c.id} />
           {c.queue > 0 && <RunButtons muni={c.id} limit={Math.min(100, c.queue)} maxCredits={Math.min(100, c.queue) * CREDITS_PER_HIT} />}
+          {c.doors > 0 && <SendToTextivo muni={c.id} count={c.doors} phones={c.phones} />}
           {c.doors > 0 && <SendToTexting muni={c.id} count={c.doors} phones={c.phones} />}</td></tr>)}
       {!busy.length && <tr><td colSpan={9} className="muted">Nothing in work. Upload a city's file to start.</td></tr>}
     </tbody></table></div>
@@ -71,8 +77,11 @@ export default async function SkipTrace() {
       {batches.map((b: any) => <tr key={b.batch_id}><td>{fmt(b.sent_at)}{b.how === "marked" && <div className="muted">recorded by hand</div>}</td><td><b>{name.get(b.muni_id) || b.muni_id}</b></td>
         <td><span className="lid">{b.batch_id}</span></td><td className="muted">{pullsOf(b.batch_id).map((p) => <div key={p}><span className="lid">{p}</span></div>)}</td>
         <td>{n(b.properties)}{b.hot > 0 && <span className="tag ai-A" style={{ marginLeft: 6 }}>{n(b.hot)} HOT</span>}</td><td>{n(b.phones)}</td>
-        <td>{b.platform === "ghl" ? "GHL" : "Textivo"}</td><td>{n(b.downloads)}{b.last_downloaded_at ? <div className="muted">last {fmt(b.last_downloaded_at)}</div> : null}</td>
-        <td><a className="btn" href={`/api/texting?batch=${encodeURIComponent(b.batch_id)}`}>⬇ Download again</a></td></tr>)}
+        <td>{b.platform === "ghl" ? "GHL" : "Textivo"}{b.platform === "textivo" && <div className="muted">{pushNote(b)}</div>}</td><td>{n(b.downloads)}{b.last_downloaded_at ? <div className="muted">last {fmt(b.last_downloaded_at)}</div> : null}</td>
+        <td style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
+          {b.push_status && b.push_status !== "done" &&   /* only a push that stopped halfway; a file imported by hand is not sent twice */
+            <SendToTextivo batch={b.batch_id} count={b.properties} label="↻ Finish sending to Textivo" />}
+          <a className="btn" href={`/api/texting?batch=${encodeURIComponent(b.batch_id)}`}>⬇ Download again</a></td></tr>)}
       {!batches.length && <tr><td colSpan={9} className="muted">Nothing sent yet.</td></tr>}
     </tbody></table></div>
 
