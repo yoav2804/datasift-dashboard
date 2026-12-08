@@ -13,7 +13,7 @@ import { key, send, all } from "./textivo";
 const PARALLEL = 8;
 const BUDGET_MS = 230e3;   // stop well before the 300 s server limit; the next call picks up where this one stopped
 
-export async function pushBatch(batch_id: string, opts: { resume?: boolean } = {}) {
+export async function pushBatch(batch_id: string, opts: { resume?: boolean; refresh?: boolean } = {}) {
   const [b] = await select("texting_batches", { batch_id: `eq.${batch_id}` });
   if (!b) throw new Error("unknown batch " + batch_id);
   if (b.platform !== "textivo") throw new Error(`${batch_id} is a ${b.platform} batch, not Textivo`);
@@ -35,7 +35,8 @@ export async function pushBatch(batch_id: string, opts: { resume?: boolean } = {
     }
 
     // already in the list (an earlier call that stopped halfway): skip them
-    const inList = new Set((await all(k, "/contacts", { listId }, 100)).map((c: any) => String(c.phone)));
+    // refresh = send every contact again (fixes fields on contacts already there; phone is the identity, so nothing doubles)
+    const inList = opts.refresh ? new Set<string>() : new Set((await all(k, "/contacts", { listId }, 100)).map((c: any) => String(c.phone)));
     const items = rows.map((r: any) => r.contact as ContactInput);
     const todo = items.map((c) => contactRow(c)).filter((r) => r.Phone && !inList.has(r.Phone));
     const noPhone = items.filter((c) => !contactRow(c).Phone).length;
@@ -52,7 +53,7 @@ export async function pushBatch(batch_id: string, opts: { resume?: boolean } = {
               phone: r.Phone, firstName: r["First Name"] || undefined, lastName: r["Last Name"] || undefined,
               city: r.City || undefined, state: r.State || undefined, postalCode: r["Postal Code"] || undefined,
               leadSource: `Data Manager · ${r["DS Source"]}`,
-              propertyAddress: { line1: r.Address, city: r.City, state: r.State, postalCode: r["Postal Code"] || null },
+              propertyAddress: r.Address,   // a plain street line ("932 Russell"): it fills {{property_address}} in the texts
               customFields: { batch: batch_id, property_address_custom: r["Property Address For AI"] },
             });
             const id = res?.data?.id ?? res?.id;
@@ -67,7 +68,7 @@ export async function pushBatch(batch_id: string, opts: { resume?: boolean } = {
       await update("texting_batches", { batch_id: `eq.${batch_id}` }, { push_counts: { properties: items.length, in_list: inList.size + added, failed: failed.length, no_phone: noPhone } });
     }
 
-    const inListNow = inList.size + added;
+    const inListNow = opts.refresh ? Number(b.push_counts?.in_list ?? b.push_counts?.contacts ?? added) : inList.size + added;
     const counts = { properties: items.length, contacts: inListNow, in_list: inListNow, this_call: created, failed: failed.length, no_phone: noPhone, failed_sample: failed.slice(0, 10) };
     const status = more ? "pushing" : failed.length === 0 ? "done" : inListNow ? "partial" : "failed";
     await update("texting_batches", { batch_id: `eq.${batch_id}` }, { push_status: status, push_counts: counts, pushed_at: new Date().toISOString(),

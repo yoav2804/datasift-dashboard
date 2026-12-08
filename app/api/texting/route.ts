@@ -11,7 +11,7 @@ export const maxDuration = 300;
 export async function POST(req: Request) {
   const b = await req.json().catch(() => ({}));
   try {
-    if (b.batch && b.push) return NextResponse.json(await pushBatch(String(b.batch), { resume: !!b.resume }));
+    if (b.batch && b.push) return NextResponse.json(await pushBatch(String(b.batch), { resume: !!b.resume, refresh: !!b.refresh }));
     if (!b.muni) throw new Error("muni is required");
     const made = await createBatch(String(b.muni), { platform: b.push ? "textivo" : b.platform, sentAt: b.sent_at, how: b.mark ? "marked" : "download", note: b.note });
     if (!b.push || !made.ok || !made.batch_id) return NextResponse.json(made);
