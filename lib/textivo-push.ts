@@ -8,18 +8,20 @@
 // Safe to run again: Textivo contacts are keyed by phone (a second push updates, never duplicates) and list membership ignores repeats.
 import { select, update } from "./sb";
 import { contactRow, ContactInput } from "./contact-export";
-import { key, send } from "./textivo";
+import { key, send, all } from "./textivo";
 
-const PARALLEL = 4;
+const PARALLEL = 8;
+const BUDGET_MS = 230e3;   // stop well before the 300 s server limit; the next call picks up where this one stopped
 
-export async function pushBatch(batch_id: string) {
+export async function pushBatch(batch_id: string, opts: { resume?: boolean } = {}) {
   const [b] = await select("texting_batches", { batch_id: `eq.${batch_id}` });
   if (!b) throw new Error("unknown batch " + batch_id);
   if (b.platform !== "textivo") throw new Error(`${batch_id} is a ${b.platform} batch, not Textivo`);
-  if (b.push_status === "pushing" && b.pushed_at && Date.now() - new Date(b.pushed_at).getTime() < 5 * 60e3) throw new Error("This batch is being sent to Textivo right now");
+  if (b.push_status === "pushing" && !opts.resume && b.pushed_at && Date.now() - new Date(b.pushed_at).getTime() < 5 * 60e3) throw new Error("This batch is being sent to Textivo right now");
   const rows = await select("texting_batch_rows", { batch_id: `eq.${batch_id}`, select: "contact", order: "address_norm.asc" });
   const k = await key();
   await update("texting_batches", { batch_id: `eq.${batch_id}` }, { push_status: "pushing", pushed_at: new Date().toISOString(), push_error: null });
+
 
   try {
     // the list: created once, reused on a retry
@@ -32,42 +34,45 @@ export async function pushBatch(batch_id: string) {
       await update("texting_batches", { batch_id: `eq.${batch_id}` }, { textivo_list_id: listId });
     }
 
-    // the contacts, a few at a time
+    // already in the list (an earlier call that stopped halfway): skip them
+    const inList = new Set((await all(k, "/contacts", { listId }, 100)).map((c: any) => String(c.phone)));
     const items = rows.map((r: any) => r.contact as ContactInput);
-    const ids: string[] = []; const failed: { phone: string; error: string }[] = []; let noPhone = 0;
-    for (let i = 0; i < items.length; i += PARALLEL) {
-      await Promise.all(items.slice(i, i + PARALLEL).map(async (c) => {
-        const r = contactRow(c);
-        if (!r.Phone) { noPhone++; return; }
-        try {
-          const j = await send(k, "POST", "/contacts", {
-            phone: r.Phone, firstName: r["First Name"] || undefined, lastName: r["Last Name"] || undefined,
-            city: r.City || undefined, state: r.State || undefined, postalCode: r["Postal Code"] || undefined,
-            leadSource: `Data Manager · ${r["DS Source"]}`,
-            propertyAddress: { line1: r.Address, city: r.City, state: r.State, postalCode: r["Postal Code"] || null },
-            customFields: { batch: batch_id, property_address_custom: r["Property Address For AI"] },
-          });
-          const id = j?.data?.id ?? j?.id;
-          if (id) ids.push(String(id)); else failed.push({ phone: r.Phone, error: "no id returned" });
-        } catch (e: any) {
-          if (/\(403\)/.test(e.message)) throw e;            // no write access: stop, don't repeat it 500 times
-          failed.push({ phone: r.Phone, error: String(e.message).slice(0, 160) });
-        }
-      }));
+    const todo = items.map((c) => contactRow(c)).filter((r) => r.Phone && !inList.has(r.Phone));
+    const noPhone = items.filter((c) => !contactRow(c).Phone).length;
+    const failed: { phone: string; error: string }[] = []; let added = 0, created = 0, more = false;
+    const t0 = Date.now();
+    // a few at a time; each block of contacts joins the list right away, so progress is never lost
+    for (let i = 0; i < todo.length; i += 100) {
+      if (Date.now() - t0 > BUDGET_MS) { more = true; break; }
+      const block = todo.slice(i, i + 100); const ids: string[] = [];
+      for (let j = 0; j < block.length; j += PARALLEL) {
+        await Promise.all(block.slice(j, j + PARALLEL).map(async (r) => {
+          try {
+            const res = await send(k, "POST", "/contacts", {
+              phone: r.Phone, firstName: r["First Name"] || undefined, lastName: r["Last Name"] || undefined,
+              city: r.City || undefined, state: r.State || undefined, postalCode: r["Postal Code"] || undefined,
+              leadSource: `Data Manager · ${r["DS Source"]}`,
+              propertyAddress: { line1: r.Address, city: r.City, state: r.State, postalCode: r["Postal Code"] || null },
+              customFields: { batch: batch_id, property_address_custom: r["Property Address For AI"] },
+            });
+            const id = res?.data?.id ?? res?.id;
+            if (id) ids.push(String(id)); else failed.push({ phone: r.Phone, error: "no id returned" });
+          } catch (e: any) {
+            if (/\(403\)/.test(e.message)) throw e;            // no write access: stop, don't repeat it 800 times
+            failed.push({ phone: r.Phone, error: String(e.message).slice(0, 160) });
+          }
+        }));
+      }
+      if (ids.length) { const j = await send(k, "POST", `/lists/${listId}/contacts`, { contactIds: ids }); added += Number(j?.data?.added ?? ids.length); created += ids.length; }
+      await update("texting_batches", { batch_id: `eq.${batch_id}` }, { push_counts: { properties: items.length, in_list: inList.size + added, failed: failed.length, no_phone: noPhone } });
     }
 
-    // list membership, in chunks
-    let added = 0;
-    for (let i = 0; i < ids.length; i += 200) {
-      const j = await send(k, "POST", `/lists/${listId}/contacts`, { contactIds: ids.slice(i, i + 200) });
-      added += Number(j?.data?.added ?? 0);
-    }
-
-    const counts = { properties: items.length, contacts: ids.length, added_to_list: added, failed: failed.length, no_phone: noPhone, failed_sample: failed.slice(0, 10) };
-    const status = failed.length === 0 ? "done" : ids.length ? "partial" : "failed";
+    const inListNow = inList.size + added;
+    const counts = { properties: items.length, contacts: inListNow, in_list: inListNow, this_call: created, failed: failed.length, no_phone: noPhone, failed_sample: failed.slice(0, 10) };
+    const status = more ? "pushing" : failed.length === 0 ? "done" : inListNow ? "partial" : "failed";
     await update("texting_batches", { batch_id: `eq.${batch_id}` }, { push_status: status, push_counts: counts, pushed_at: new Date().toISOString(),
       push_error: failed.length ? `${failed.length} contacts were not accepted (first: ${failed[0].phone}: ${failed[0].error})` : null });
-    return { ok: status !== "failed", batch_id, listId, status, ...counts };
+    return { ok: status !== "failed", batch_id, listId, status, more, ...counts };
   } catch (e: any) {
     await update("texting_batches", { batch_id: `eq.${batch_id}` }, { push_status: "failed", push_error: String(e.message).slice(0, 1000) });
     throw e;
