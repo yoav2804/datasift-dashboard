@@ -5,13 +5,13 @@ export const maxDuration = 300;
 // Dashboard only (login cookie, via middleware).
 // POST {muni}                                   -> freezes what is waiting into a batch ("sent to texting") and returns its ID
 // POST {muni, push: true}                       -> the same, then sends the batch straight into a new Textivo list (no file)
-// POST {batch, push: true}                      -> sends an existing batch to Textivo (or finishes a push that stopped halfway)
+// POST {batch, push: true, resume?}             -> sends an existing batch to Textivo, or continues one (answer has more: true until done)
 // POST {muni, mark: true, sent_at, platform}     -> records a list that was sent before this page existed
 // GET  ?batch=<ID>                               -> that batch's file (the same file every time)
 export async function POST(req: Request) {
   const b = await req.json().catch(() => ({}));
   try {
-    if (b.batch && b.push) return NextResponse.json(await pushBatch(String(b.batch)));
+    if (b.batch && b.push) return NextResponse.json(await pushBatch(String(b.batch), { resume: !!b.resume, refresh: !!b.refresh }));
     if (!b.muni) throw new Error("muni is required");
     const made = await createBatch(String(b.muni), { platform: b.push ? "textivo" : b.platform, sentAt: b.sent_at, how: b.mark ? "marked" : "download", note: b.note });
     if (!b.push || !made.ok || !made.batch_id) return NextResponse.json(made);

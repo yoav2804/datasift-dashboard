@@ -50,9 +50,15 @@ export function SendToTextivo({ muni, batch, count, phones, label }: { muni?: st
     : <span style={{ display: "inline-flex", gap: 6 }}>
       <button className="primary" onClick={async () => {
         setS(`sending ${count.toLocaleString()} contacts to Textivo (about ${Math.max(1, Math.round(count / 300))} min)…`);
-        const r = await fetch("/api/texting", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(batch ? { batch, push: true } : { muni, push: true }) })
+        const call = (body: any) => fetch("/api/texting", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
           .then((x) => x.json()).catch((x) => ({ ok: false, error: String(x) }));
-        const p = batch ? r : r.push;
+        const r = await call(batch ? { batch, push: true } : { muni, push: true });
+        // a big list goes in several rounds of about 4 minutes; keep going until Textivo has all of it
+        let p = batch ? r : r.push;
+        for (let round = 2; p?.ok && p?.more && round < 20; round++) {
+          setS(`${(p.in_list || 0).toLocaleString()} of ${count.toLocaleString()} in Textivo, continuing…`);
+          p = await call({ batch: p.batch_id, push: true, resume: true });
+        }
         if (!r.ok && !p) { setS(""); setArm(false); window.alert("Error: " + r.error); return; }
         window.alert(p?.ok ? `✅ ${p.batch_id}: ${p.contacts} contacts are in the Textivo list "${p.batch_id}"${p.failed ? ` (${p.failed} not accepted)` : ""}.\nNothing was texted. Set up the campaign in Textivo when ready.`
           : `The batch ${r.batch_id || batch} is saved, but Textivo did not take it: ${p?.error || r.error}\nYou can retry from the log, or download the file.`);
