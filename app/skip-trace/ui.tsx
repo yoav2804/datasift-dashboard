@@ -39,3 +39,24 @@ export function SendToTexting({ muni, count, phones }: { muni: string; count: nu
       }}>Confirm: these {count.toLocaleString()} properties ({phones.toLocaleString()} phones) go to texting</button>
       <button className="mini" onClick={() => setArm(false)}>cancel</button></span>;
 }
+
+// Send to Textivo = the same freeze as a download, then the batch goes straight into a new Textivo list named by its ID.
+// Only contacts are added; nothing is texted until a campaign is launched in Textivo.
+export function SendToTextivo({ muni, batch, count, phones, label }: { muni?: string; batch?: string; count: number; phones?: number; label?: string }) {
+  const [arm, setArm] = useState(false); const [s, setS] = useState("");
+  if (s) return <span className="mini">{s}</span>;
+  const text = label || `➜ Send to Textivo (${count.toLocaleString()})`;
+  return !arm ? <button className="primary" onClick={() => setArm(true)}>{text}</button>
+    : <span style={{ display: "inline-flex", gap: 6 }}>
+      <button className="primary" onClick={async () => {
+        setS(`sending ${count.toLocaleString()} contacts to Textivo (about ${Math.max(1, Math.round(count / 300))} min)…`);
+        const r = await fetch("/api/texting", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(batch ? { batch, push: true } : { muni, push: true }) })
+          .then((x) => x.json()).catch((x) => ({ ok: false, error: String(x) }));
+        const p = batch ? r : r.push;
+        if (!r.ok && !p) { setS(""); setArm(false); window.alert("Error: " + r.error); return; }
+        window.alert(p?.ok ? `✅ ${p.batch_id}: ${p.contacts} contacts are in the Textivo list "${p.batch_id}"${p.failed ? ` (${p.failed} not accepted)` : ""}.\nNothing was texted. Set up the campaign in Textivo when ready.`
+          : `The batch ${r.batch_id || batch} is saved, but Textivo did not take it: ${p?.error || r.error}\nYou can retry from the log, or download the file.`);
+        location.reload();
+      }}>Confirm: {count.toLocaleString()} properties → new Textivo list (primary phone, nothing is texted)</button>
+      <button className="mini" onClick={() => setArm(false)}>cancel</button></span>;
+}
