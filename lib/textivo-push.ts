@@ -45,7 +45,11 @@ export async function pushBatch(batch_id: string, opts: { resume?: boolean; refr
     const optedOut = new Set((await all(k, "/opt-outs")).map((o: any) => String(o.phone)));
     const all_ = items.map((c) => contactRow(c));
     const skippedOptOut = all_.filter((r) => r.Phone && optedOut.has(r.Phone)).length;
-    const todo = all_.filter((r) => r.Phone && !inList.has(r.Phone) && !optedOut.has(r.Phone));
+    // a number that is already a Textivo contact belongs to an earlier list or campaign: never overwritten, never re-added
+    // (launch rule: never touch other campaigns). It is reported, not sent. On a refresh only our own contacts count.
+    const existing = new Set((await all(k, "/contacts", {}, 500)).filter((c: any) => !inList.has(String(c.phone)) && !(opts.refresh && c.customFields?.batch === batch_id)).map((c: any) => String(c.phone)));
+    const skippedExisting = all_.filter((r) => r.Phone && existing.has(r.Phone) && !optedOut.has(r.Phone)).length;
+    const todo = all_.filter((r) => r.Phone && !inList.has(r.Phone) && !optedOut.has(r.Phone) && !existing.has(r.Phone));
     const noPhone = items.filter((c) => !contactRow(c).Phone).length;
     const owners = new Set(all_.filter((r) => r.Phone).map((r) => r.Phone));
     const multi = new Map<string, number>(); for (const r of all_) if (r.Phone) multi.set(r.Phone, (multi.get(r.Phone) || 0) + 1);
@@ -83,7 +87,7 @@ export async function pushBatch(batch_id: string, opts: { resume?: boolean; refr
 
     const inListNow = opts.refresh ? Math.max(added, Number(b.push_counts?.in_list ?? b.push_counts?.contacts ?? 0)) : inList.size + added;
     const counts = { properties: items.length, owners: owners.size, contacts: inListNow, in_list: inListNow, this_call: created, failed: failed.length, no_phone: noPhone,
-      skipped_opted_out: skippedOptOut, multi_property_owners: collapsed.owners, multi_owner_properties: collapsed.properties, business_owners: business, failed_sample: failed.slice(0, 10) };
+      skipped_opted_out: skippedOptOut, skipped_already_in_textivo: skippedExisting, multi_property_owners: collapsed.owners, multi_owner_properties: collapsed.properties, business_owners: business, failed_sample: failed.slice(0, 10) };
     const status = more ? "pushing" : failed.length === 0 ? "done" : inListNow ? "partial" : "failed";
     await update("texting_batches", { batch_id: `eq.${batch_id}` }, { push_status: status, push_counts: counts, pushed_at: new Date().toISOString(),
       push_error: failed.length ? `${failed.length} contacts were not accepted (first: ${failed[0].phone}: ${failed[0].error})` : null });
