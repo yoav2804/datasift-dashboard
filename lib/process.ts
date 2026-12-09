@@ -10,6 +10,14 @@ import { NO_DATA_INTERVAL, intervalFor, perMonthOf, learn } from "./recycling";
 
 const COUNTY_FIPS: Record<string, string> = { "SAINT LOUIS CITY": "29510", "ST LOUIS CITY": "29510", "SAINT LOUIS": "29189", "ST LOUIS": "29189", "SAINT CHARLES": "29183", "ST CHARLES": "29183",
   "SAINT LOUIS COUNTY": "29189", "ST LOUIS COUNTY": "29189", "SAINT CHARLES COUNTY": "29183", "ST CHARLES COUNTY": "29183" };
+// PropStream writes plain "St. Louis" in the County column for both St. Louis City and St. Louis County properties.
+// That value alone can't tell them apart, so it follows the pull's market when the pull is City or County.
+const AMBIGUOUS_STL = new Set(["SAINT LOUIS", "ST LOUIS"]);
+const countyFips = (county: any, pullMarket: string | null) => {
+  const c = clean(county);
+  if (AMBIGUOUS_STL.has(c) && (pullMarket === "29510" || pullMarket === "29189")) return pullMarket;
+  return COUNTY_FIPS[c];
+};
 const MARKET_NAME: Record<string, string> = { "29510": "St. Louis City", "29189": "St. Louis County", "29183": "St. Charles County" };
 const LATEST = ["Owner Occupied", "Property Status", "Bedrooms", "Total Bathrooms", "Building Sqft", "Effective Year Built", "Est. Value", "Est. Equity", "Est. Loan-to-Value", "Total Open Loans", "Lien Amount", "Foreclosure Factor", "MLS Status", "Last Sale Recording Date", "Last Sale Amount", "Total Condition"];
 const REQUIRED = ["Address", "Zip", "County", "APN", "Owner 1 First Name", "Owner 1 Last Name", "Mailing Address", "Phone 1", "Phone 1 Type"];
@@ -40,7 +48,7 @@ export async function processFile(buf: ArrayBuffer, filename: string, pullId: st
   if (missing.length) throw new Error(`File is missing columns: ${missing.join(", ")}. Is this a PropStream export?`);
 
   let taskMarket: string | null = null;  // fallback: the market of the pull this file was uploaded for
-  const marketOf = (r: any) => opts.market || COUNTY_FIPS[clean(r["County"])] || taskMarket;
+  const marketOf = (r: any) => opts.market || countyFips(r["County"], taskMarket) || taskMarket;
   const addrKey = (r: any) => `${clean(r["Address"])}|${clean(r["Unit #"])}|${z5(r["Zip"])}`;
 
   // pull task
@@ -373,7 +381,7 @@ export async function processFile(buf: ArrayBuffer, filename: string, pullId: st
     const warnings: string[] = [];
     if (pt.market_fips) {
       const off = new Map<string, number>(); let unknown = 0;
-      for (const r of RECS) { const m = COUNTY_FIPS[clean(r["County"])]; if (!m) unknown++; else if (m !== pt.market_fips) off.set(m, (off.get(m) || 0) + 1); }
+      for (const r of RECS) { const m = countyFips(r["County"], pt.market_fips); if (!m) unknown++; else if (m !== pt.market_fips) off.set(m, (off.get(m) || 0) + 1); }
       off.forEach((n, m) => warnings.push(`${n} of ${RECS.length} rows are in ${MARKET_NAME[m] || m}, but this pull is for ${MARKET_NAME[pt.market_fips] || pt.market_fips}.`));
       if (unknown) warnings.push(`${unknown} of ${RECS.length} rows have a county outside our 3 markets or no county.`);
     }
