@@ -24,7 +24,7 @@ function contact(r: ReadyRow, m: any, pullId: string): ContactInput {
   const source = m?.source_id || "CITY";
   const [first, ...rest] = r.owner.split(" ");
   return { propertyKey: `${source}|${r.address_norm}`, first, last: rest.join(" "),
-    phones: r.phones.map((p) => ({ phone: p.phone, type: p.type || "Mobile" })),
+    phones: r.phones.map((p) => ({ phone: p.phone, type: p.type || "Unknown" })),
     address: title(r.address_norm), city: postalCity(m?.name), state: "MO", zip: r.zip || ((m?.zips || []).length === 1 ? m.zips[0] : ""),
     mailing: r.mailing, absentee: r.absentee, record: `${r.why} (${r.status})`, lastInspection: r.last_seen,
     tags: [r.ai_hot ? "AI-HOT" : "", source, r.why === "Condemned" ? "city condemned" : r.why === "Citation" ? "city citation" : "city code violation"], aiReason: r.ai_hot ? r.ai_reasons : "",
