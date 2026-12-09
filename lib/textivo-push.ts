@@ -51,6 +51,9 @@ export async function pushBatch(batch_id: string, opts: { resume?: boolean; refr
     const multi = new Map<string, number>(); for (const r of all_) if (r.Phone) multi.set(r.Phone, (multi.get(r.Phone) || 0) + 1);
     const collapsed = { owners: Array.from(multi.values()).filter((n) => n > 1).length, properties: Array.from(multi.values()).filter((n) => n > 1).reduce((s, n) => s + n, 0) };
     const business = all_.filter((r) => isBusiness(r["First Name"], r["Last Name"])).length;
+    // Rule (Johnny, 2026-12-09): a primary phone whose line type the trace did not return may be a landline.
+    // It is still added, but listed here so only these numbers are validated in Textivo before launch (landline / invalid -> removed).
+    const typeUnknown = all_.filter((r) => r.Phone && !optedOut.has(r.Phone) && !/(mobile|wireless|cell)/i.test(r["Phone Type"] || "")).map((r) => r.Phone);
     const failed: { phone: string; error: string }[] = []; let added = 0, created = 0, more = false;
     const t0 = Date.now();
     // a few at a time; each block of contacts joins the list right away, so progress is never lost
@@ -83,7 +86,7 @@ export async function pushBatch(batch_id: string, opts: { resume?: boolean; refr
 
     const inListNow = opts.refresh ? Math.max(added, Number(b.push_counts?.in_list ?? b.push_counts?.contacts ?? 0)) : inList.size + added;
     const counts = { properties: items.length, owners: owners.size, contacts: inListNow, in_list: inListNow, this_call: created, failed: failed.length, no_phone: noPhone,
-      skipped_opted_out: skippedOptOut, multi_property_owners: collapsed.owners, multi_owner_properties: collapsed.properties, business_owners: business, failed_sample: failed.slice(0, 10) };
+      skipped_opted_out: skippedOptOut, multi_property_owners: collapsed.owners, multi_owner_properties: collapsed.properties, business_owners: business, type_unknown: typeUnknown.length, type_unknown_phones: typeUnknown, failed_sample: failed.slice(0, 10) };
     const status = more ? "pushing" : failed.length === 0 ? "done" : inListNow ? "partial" : "failed";
     await update("texting_batches", { batch_id: `eq.${batch_id}` }, { push_status: status, push_counts: counts, pushed_at: new Date().toISOString(),
       push_error: failed.length ? `${failed.length} contacts were not accepted (first: ${failed[0].phone}: ${failed[0].error})` : null });
