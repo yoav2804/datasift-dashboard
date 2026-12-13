@@ -12,7 +12,7 @@ export const maxDuration = 60;
 // no days, no add / move buttons: pressing "Upload file" puts the list on this week and opens the upload for it.
 // Old planned pulls stay in the database untouched (history), they are just not shown.
 const n = (v: number) => Math.round(v || 0).toLocaleString();
-const zipText = (g: string, zips?: string[] | null) => g === "ALL" ? "all ZIPs" : zips?.length ? `ZIP group ${g}: ${zips.join(", ")}` : `ZIP group ${g}: all other ZIPs`;
+const zipText = (g: string, zips?: string[] | null) => g === "ALL" ? (zips?.length ? `only these ZIPs: ${zips.join(", ")}` : "all ZIPs") : zips?.length ? `ZIP group ${g}: ${zips.join(", ")}` : `ZIP group ${g}: all other ZIPs`;
 
 export default async function Calendar() {
   const t0 = today(), ws = weekStart(t0), we = addDays(ws, 6);
