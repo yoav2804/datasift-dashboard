@@ -6,6 +6,10 @@
 //   3. Markets are balanced: the next pick always goes to the market with the fewest planned properties so far,
 //      so a week is never all one market just because its lists rank higher.
 //   4. Recycled lists are only eligible once their learned refresh date has come.
+//   6. (Johnny, 2026-12-13) Optional settings: market_share weights the balance (e.g. County 40%, St. Charles 40%, City 20%);
+//      exclude_zips drops ZIPs from a market (e.g. North City), so an all-ZIPs list is pulled only in the ZIPs left and a
+//      ZIP group with no ZIPs left is not offered; recycle_first_dpd lets a recycle-due list at or below that doors-per-deal
+//      compete with never-pulled lists, so the best lists are re-pulled on time.
 //   5. Estimates come from history and get replaced by actual numbers as files are uploaded during the week.
 import { select } from "./sb";
 import { loadLists, addDays, today, weekStart, daysBetween, marketShort } from "./lists";
@@ -13,7 +17,8 @@ import { loadRecycling } from "./recycling";
 import { loadZipCoverage, zipsOfList, needsCoverage, ZipCov } from "./zips";
 export const SURPLUS = 1.15;   // plan ~15% over capacity: better a surplus than running out of new data mid-week
 
-export type Settings = { daily_capacity: number; working_days: number };
+export type Settings = { daily_capacity: number; working_days: number;
+  market_share?: Record<string, number> | null; exclude_zips?: Record<string, string[]> | null; recycle_first_dpd?: number | null };
 export const DEFAULT_SETTINGS: Settings = { daily_capacity: 1000, working_days: 6 };
 const DEFAULT_REFRESH = 0.25;
 // properties that went to outreach with only new numbers. Older uploads also exported duplicates, so use their "new" count.
@@ -35,7 +40,9 @@ export type Rec = {
 export async function computePlan(weekOf?: string) {
   const ws = weekStart(weekOf || today()), we = addDays(ws, 6), t0 = today();
   const [settings, { tasks, profiles, prof, uploads, lists }, recycling, cov] = await Promise.all([getSettings(), loadLists(), loadRecycling(), loadZipCoverage(weekOf)]);
-  const needZips = cov.zips.filter(needsCoverage);
+  const excl = (m: string) => new Set<string>((settings.exclude_zips?.[m] || []).map((z) => String(z).slice(0, 5)));
+  const kept = (m: string, g: string) => cov.zips.filter((z) => z.market === m && (g === "ALL" || z.group === g) && !excl(m).has(z.zip)).map((z) => z.zip);
+  const needZips = cov.zips.filter(needsCoverage).filter((z) => !excl(z.market).has(z.zip));
   const capacity = settings.daily_capacity * settings.working_days;
 
   // history: how many properties end up in the outreach export per row pulled, per market
@@ -72,15 +79,23 @@ export async function computePlan(weekOf?: string) {
   const recs: Rec[] = [];
   for (const p of profiles as any[]) {
     if (!p.source_id) continue;                                   // PropStream can't pull it
-    const groups = Array.from(groupsOf.get(p.profile_id) || new Set(["ALL"]));
+    const ex = excl(p.market_fips);
+    // with excluded ZIPs, a ZIP group that has no target ZIPs left is not offered
+    const groups = Array.from(groupsOf.get(p.profile_id) || new Set(["ALL"])).filter((g) => !ex.size || g === "ALL" || kept(p.market_fips, g).length > 0);
     for (const g of groups) {
       const key = `${p.profile_id}|${g}`; if (pulledThisWeek.has(key)) continue;
       const L: any = lists.get(key);
       const sample = (tasks as any[]).find((t) => t.profile_id === p.profile_id && (t.zip_group || "ALL") === g);
       const planned = (tasks as any[]).filter((t) => t.profile_id === p.profile_id && (t.zip_group || "ALL") === g && t.status === "planned").sort((a, b) => (a.planned_date || "9").localeCompare(b.planned_date || "9"))[0] || null;
-      const share = groups.length > 1 ? 1 / groups.length : 1;     // a ZIP group is roughly an equal slice of the list
+      let share = groups.length > 1 ? 1 / groups.length : 1;     // a ZIP group is roughly an equal slice of the list
+      // excluded ZIPs: pull only the ZIPs left; an all-ZIPs list shrinks by the share of target ZIPs taken out
+      let zips: string[] | null = sample?.zips || null;
+      if (ex.size) {
+        zips = kept(p.market_fips, g);
+        if (g === "ALL") { const all = cov.zips.filter((z) => z.market === p.market_fips).length; share = all ? zips.length / all : 1; }
+      }
       const covers = zipsOfList(needZips, p.market_fips, g).map((z) => z.zip);
-      const base = { key, profileId: p.profile_id, sourceId: sample?.source_id || p.source_id, name: p.name, market: p.market_fips, zipGroup: g, zips: sample?.zips || null, priority: p.priority ?? 9, dpd: p.doors_per_deal ?? null, rung: p.rung ?? null, plannedTask: planned, covers, why: [] as string[] };
+      const base = { key, profileId: p.profile_id, sourceId: sample?.source_id || p.source_id, name: p.name, market: p.market_fips, zipGroup: g, zips, priority: p.priority ?? 9, dpd: p.doors_per_deal ?? null, rung: p.rung ?? null, plannedTask: planned, covers, why: [] as string[] };
       const R = recycling.get(key);
       if (!R && !L?.last) {
         const rows = Math.round((p.list_size || 0) * share); const y = marketYield(p.market_fips);
@@ -92,7 +107,7 @@ export async function computePlan(weekOf?: string) {
         if (due && due > we) continue;                                // not time to recycle yet
         const elapsed = daysBetween(lastDate, addDays(ws, 3));
         const fresh = R?.learnedPerMonth != null ? Math.min(1, (R.learnedPerMonth * Math.max(elapsed, 30)) / 30) : DEFAULT_REFRESH;
-        const rows = R?.lastRows || L?.last?.rows || 0, y = R?.lastYield ?? marketYield(p.market_fips);
+        const rows = Math.round((R?.lastRows || L?.last?.rows || 0) * (ex.size && g === "ALL" ? share : 1)), y = R?.lastYield ?? marketYield(p.market_fips);
         const [est, estHow] = adj(p.market_fips, rows * fresh * y, `${rows.toLocaleString()} rows last time × ${Math.round(fresh * 100)}% expected new after ${elapsed} days${R?.measured ? " (learned)" : " (assumed until the first re-pull measures it)"} × ${Math.round(y * 100)}% to outreach`);
         recs.push({ ...base, kind: "recycle", est, estHow, lastPulled: lastDate, dueDate: due });
       }
@@ -100,7 +115,9 @@ export async function computePlan(weekOf?: string) {
   }
 
   // pick: never-pulled first, then recycled; markets balanced by planned properties
-  const order = (a: Rec, b: Rec) => (a.kind === b.kind ? 0 : a.kind === "never" ? -1 : 1) || a.priority - b.priority
+  const cut = settings.recycle_first_dpd ?? null;
+  const early = (r: Rec) => r.kind === "never" || (cut != null && r.dpd != null && r.dpd <= cut);   // competes in the first group
+  const order = (a: Rec, b: Rec) => (early(a) === early(b) ? 0 : early(a) ? -1 : 1) || a.priority - b.priority
     || (b.covers.length > 0 ? 1 : 0) - (a.covers.length > 0 ? 1 : 0) || (a.dpd ?? 1e9) - (b.dpd ?? 1e9)
     || (a.lastPulled || "").localeCompare(b.lastPulled || "") || a.key.localeCompare(b.key);
   const queues = new Map<string, Rec[]>();
@@ -111,10 +128,12 @@ export async function computePlan(weekOf?: string) {
     const open = Array.from(queues.entries()).filter(([, q]) => q.length);
     if (!open.length) break;
     // the market with the fewest planned properties goes next; never-pulled lists anywhere still beat recycled ones
-    const anyNever = open.some(([, q]) => q[0].kind === "never");
-    const cand = open.filter(([, q]) => !anyNever || q[0].kind === "never").sort((a, b) => (plannedBy[a[0]] || 0) - (plannedBy[b[0]] || 0))[0];
+    const anyNever = open.some(([, q]) => early(q[0]));
+    // the market furthest below its share goes next (equal shares when market_share is not set)
+    const w = (m: string) => Math.max(0.01, settings.market_share?.[m] ?? 1);
+    const cand = open.filter(([, q]) => !anyNever || early(q[0])).sort((a, b) => (plannedBy[a[0]] || 0) / w(a[0]) - (plannedBy[b[0]] || 0) / w(b[0]))[0];
     const r = cand[1].shift()!; picks.push(r); total += r.est; plannedBy[r.market] = (plannedBy[r.market] || 0) + r.est;
-    r.why.push(r.kind === "never" ? "never pulled" : "recycle due", `fills ${marketShort(r.market)}`);
+    r.why.push(r.kind === "never" ? "never pulled" : early(r) ? `recycle due (doors / deal ≤ ${cut})` : "recycle due", `fills ${marketShort(r.market)}`);
   }
   // ZIP coverage: a target ZIP left uncovered gets the best eligible list that reaches it, even past the target
   const coveredBy = (zip: string) => picks.some((r) => r.covers.includes(zip));
