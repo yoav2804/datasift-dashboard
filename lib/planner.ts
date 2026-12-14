@@ -22,7 +22,8 @@ export const SURPLUS = 1.15;   // plan ~15% over capacity: better a surplus than
 
 export type Settings = { daily_capacity: number; working_days: number;
   market_share?: Record<string, number> | null; exclude_zips?: Record<string, string[]> | null; recycle_first_dpd?: number | null;
-  max_lists?: number | null; min_est?: number | null; monthly_dpd?: number | null };
+  max_lists?: number | null; min_est?: number | null; monthly_dpd?: number | null;
+  hold?: Record<string, string> | null };   // profile_id (or "profile_id|zip group") -> reason; held lists are not offered
 export const DEFAULT_SETTINGS: Settings = { daily_capacity: 1000, working_days: 6 };
 const DEFAULT_REFRESH = 0.25;
 // properties that went to outreach with only new numbers. Older uploads also exported duplicates, so use their "new" count.
@@ -88,6 +89,7 @@ export async function computePlan(weekOf?: string) {
     const groups = Array.from(groupsOf.get(p.profile_id) || new Set(["ALL"])).filter((g) => !ex.size || g === "ALL" || kept(p.market_fips, g).length > 0);
     for (const g of groups) {
       const key = `${p.profile_id}|${g}`; if (pulledThisWeek.has(key)) continue;
+      if (settings.hold?.[p.profile_id] || settings.hold?.[key]) continue;   // on hold (Johnny decides when it comes back)
       const L: any = lists.get(key);
       const sample = (tasks as any[]).find((t) => t.profile_id === p.profile_id && (t.zip_group || "ALL") === g);
       const planned = (tasks as any[]).filter((t) => t.profile_id === p.profile_id && (t.zip_group || "ALL") === g && t.status === "planned").sort((a, b) => (a.planned_date || "9").localeCompare(b.planned_date || "9"))[0] || null;
