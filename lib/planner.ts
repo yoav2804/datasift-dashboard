@@ -10,6 +10,9 @@
 //      exclude_zips drops ZIPs from a market (e.g. North City), so an all-ZIPs list is pulled only in the ZIPs left and a
 //      ZIP group with no ZIPs left is not offered; recycle_first_dpd lets a recycle-due list at or below that doors-per-deal
 //      compete with never-pulled lists, so the best lists are re-pulled on time.
+//   7. (Johnny, 2026-12-14) Fewer, bigger lists, still in DataSift order: max_lists caps the lists a week; a list must be
+//      worth at least min_est properties; the small top lists (doors per deal <= monthly_dpd: NOD, liens) are pulled together
+//      once a month, in the week that starts on day 1-7 of the month, and do not count toward max_lists.
 //   5. Estimates come from history and get replaced by actual numbers as files are uploaded during the week.
 import { select } from "./sb";
 import { loadLists, addDays, today, weekStart, daysBetween, marketShort } from "./lists";
@@ -18,7 +21,8 @@ import { loadZipCoverage, zipsOfList, needsCoverage, ZipCov } from "./zips";
 export const SURPLUS = 1.15;   // plan ~15% over capacity: better a surplus than running out of new data mid-week
 
 export type Settings = { daily_capacity: number; working_days: number;
-  market_share?: Record<string, number> | null; exclude_zips?: Record<string, string[]> | null; recycle_first_dpd?: number | null };
+  market_share?: Record<string, number> | null; exclude_zips?: Record<string, string[]> | null; recycle_first_dpd?: number | null;
+  max_lists?: number | null; min_est?: number | null; monthly_dpd?: number | null };
 export const DEFAULT_SETTINGS: Settings = { daily_capacity: 1000, working_days: 6 };
 const DEFAULT_REFRESH = 0.25;
 // properties that went to outreach with only new numbers. Older uploads also exported duplicates, so use their "new" count.
@@ -120,11 +124,19 @@ export async function computePlan(weekOf?: string) {
   const order = (a: Rec, b: Rec) => (early(a) === early(b) ? 0 : early(a) ? -1 : 1) || a.priority - b.priority
     || (b.covers.length > 0 ? 1 : 0) - (a.covers.length > 0 ? 1 : 0) || (a.dpd ?? 1e9) - (b.dpd ?? 1e9)
     || (a.lastPulled || "").localeCompare(b.lastPulled || "") || a.key.localeCompare(b.key);
-  const queues = new Map<string, Rec[]>();
-  for (const r of recs.filter((r) => r.est > 0).sort(order)) { if (!queues.has(r.market)) queues.set(r.market, []); queues.get(r.market)!.push(r); }
+  // monthly lists: the small top lists wait for the first week of the month, then all come together
+  const mdpd = settings.monthly_dpd ?? null, minEst = settings.min_est ?? 0, maxLists = settings.max_lists ?? null;
+  const monthly = (r: Rec) => mdpd != null && r.dpd != null && r.dpd <= mdpd;
+  const monthWeek = Number(ws.slice(8, 10)) <= 7;
   const plannedBy: Record<string, number> = { ...usedBy }; const picks: Rec[] = []; let total = used;
+  if (monthWeek) for (const r of recs.filter((r) => r.est > 0 && monthly(r)).sort(order)) {
+    picks.push(r); total += r.est; plannedBy[r.market] = (plannedBy[r.market] || 0) + r.est; r.why.push("monthly top list (pulled together in the first week of the month)"); }
+  const queues = new Map<string, Rec[]>();
+  for (const r of recs.filter((r) => r.est > 0 && !monthly(r) && r.est >= minEst).sort(order)) { if (!queues.has(r.market)) queues.set(r.market, []); queues.get(r.market)!.push(r); }
   const target = Math.round(capacity * SURPLUS);
-  while (total < target) {
+  const weekly = () => picks.filter((r) => !monthly(r)).length;
+  const room = () => maxLists == null || weekly() < maxLists;
+  while (total < target && room()) {
     const open = Array.from(queues.entries()).filter(([, q]) => q.length);
     if (!open.length) break;
     // the market with the fewest planned properties goes next; never-pulled lists anywhere still beat recycled ones
@@ -138,7 +150,7 @@ export async function computePlan(weekOf?: string) {
   // ZIP coverage: a target ZIP left uncovered gets the best eligible list that reaches it, even past the target
   const coveredBy = (zip: string) => picks.some((r) => r.covers.includes(zip));
   for (const z of needZips) {
-    if (coveredBy(z.zip)) continue;
+    if (coveredBy(z.zip) || !room()) continue;
     const q = queues.get(z.market) || []; const i = q.findIndex((r) => r.covers.includes(z.zip));
     if (i >= 0) { const r = q.splice(i, 1)[0]; picks.push(r); total += r.est; plannedBy[r.market] = (plannedBy[r.market] || 0) + r.est; r.why.push(`covers ZIP ${z.zip} (${z.statusText.toLowerCase()})`); }
   }
