@@ -64,29 +64,35 @@ export async function syncTextivo(opts: { light?: boolean } = {}) {
   try {
     const k = await key();
     // Messages: everything on the first run, then the last 3 days again (late delivery statuses), from the last good run.
+    // Light (a webhook arrived): only since the last good run, with 30 minutes of overlap for late statuses.
     const last = (await select("textivo_sync_runs", { ok: "eq.true", select: "started_at", order: "started_at.desc", limit: "1" }))[0];
-    const since = opts.light ? new Date(Date.now() - 864e5).toISOString()
-      : last ? new Date(new Date(last.started_at).getTime() - 3 * 864e5).toISOString() : undefined;
+    const lastAt = last ? new Date(last.started_at).getTime() : 0;
+    const since = opts.light ? new Date(Math.max(lastAt - 30 * 60e3, Date.now() - 864e5)).toISOString()
+      : last ? new Date(lastAt - 3 * 864e5).toISOString() : undefined;
 
-    // active and archived campaigns (the archived filter alone returns only archived ones)
+    // active and archived campaigns (the archived filter alone returns only archived ones). Light: active only.
     const byId = new Map<string, any>();
-    for (const c of [...(await all(k, "/campaigns")), ...(await all(k, "/campaigns", { archived: "true" }).catch(() => []))]) byId.set(String(c.id), c);
+    for (const c of [...(await all(k, "/campaigns")), ...(opts.light ? [] : await all(k, "/campaigns", { archived: "true" }).catch(() => []))]) byId.set(String(c.id), c);
     const campaigns = Array.from(byId.values());
     counts.campaigns = await store("campaign", campaigns);
+    // KPIs: light = only campaigns that can still change (sending / paused / scheduled, or finished in the last 2 days)
+    const live = (c: any) => !/completed|archived|cancel/i.test(String(c.status || "")) || Date.now() - new Date(c.completedAt || c.updatedAt || 0).getTime() < 2 * 864e5;
     const kpis: any[] = [];
-    for (const c of campaigns) { try { const j = await get(k, `/campaigns/${c.id}/kpi`); kpis.push({ id: c.id, ...(j?.data ?? j) }); } catch { /* one campaign failing doesn't stop the run */ } }
+    const want = opts.light ? campaigns.filter(live) : campaigns;
+    for (let i = 0; i < want.length; i += 4) await Promise.all(want.slice(i, i + 4).map(async (c) => {
+      try { const j = await get(k, `/campaigns/${c.id}/kpi`); kpis.push({ id: c.id, ...(j?.data ?? j) }); } catch { /* one campaign failing doesn't stop the run */ } }));
     counts.campaign_kpis = await store("campaign_kpi", kpis);
     counts.messages = await store("message", await all(k, "/messages", since ? { createdAfter: since } : {}, 500));
     counts.opt_outs = await store("opt_out", await all(k, "/opt-outs"));
     if (!opts.light) {
       counts.lists = await store("list", await all(k, "/lists"));
       counts.contacts = await store("contact", await all(k, "/contacts", {}, 500));
+      counts.pipelines = await store("pipeline", await all(k, "/pipelines"));
     }
-    counts.pipelines = await store("pipeline", await all(k, "/pipelines"));
     counts.opportunities = await store("opportunity", await all(k, "/opportunities"));
 
-    // feed the Tracker: messages, confirmed imports, results and opt-outs (only numbers we exported)
-    const tracker = await rpc("refresh_textivo");
+    // feed the Tracker: only what this run fetched (messages, confirmed imports, results, opt-outs, city results)
+    const tracker = await rpc("refresh_textivo", { p_since: run.started_at });
     await update("textivo_sync_runs", { run_id: `eq.${run.run_id}` }, { finished_at: new Date().toISOString(), ok: true, counts: { ...counts, tracker } });
     return { run_id: run.run_id, counts, tracker, since: since || "all" };
   } catch (e: any) {
@@ -95,9 +101,13 @@ export async function syncTextivo(opts: { light?: boolean } = {}) {
   }
 }
 
-// A webhook arrived: one light sync at a time, at most every 90 seconds (a burst of replies = one sync).
+// A webhook arrived: one light sync at a time, at most every 2 minutes (a burst of replies = one sync).
+// A sync still running (started, not finished, less than 5 minutes ago) also blocks a new one, so heavy texting days
+// never stack syncs on top of each other.
 export async function syncAfterWebhook() {
-  const recent = (await select("textivo_sync_runs", { started_at: `gte.${new Date(Date.now() - 90e3).toISOString()}`, select: "run_id", limit: "1" }))[0];
-  if (recent) return { skipped: "a sync ran in the last 90 seconds" };
+  const recent = (await select("textivo_sync_runs", { started_at: `gte.${new Date(Date.now() - 120e3).toISOString()}`, select: "run_id", limit: "1" }))[0];
+  if (recent) return { skipped: "a sync ran in the last 2 minutes" };
+  const running = (await select("textivo_sync_runs", { finished_at: "is.null", started_at: `gte.${new Date(Date.now() - 5 * 60e3).toISOString()}`, select: "run_id", limit: "1" }))[0];
+  if (running) return { skipped: "a sync is still running" };
   return syncTextivo({ light: true });
 }
