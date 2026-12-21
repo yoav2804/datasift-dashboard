@@ -5,14 +5,21 @@ const REST = `${URL_}/rest/v1`;
 export const STORAGE = `${URL_}/storage/v1`;
 const h = (extra: Record<string, string> = {}) => ({ apikey: KEY, Authorization: `Bearer ${KEY}`, "Content-Type": "application/json", ...extra });
 
+// Reads every row, 1000 per request. After the first full page the next pages are fetched 4 at a time instead of one by one
+// (big tables like export_rows load several times faster). Order is kept: pages are appended in sequence.
+const PAR = 4;
 export async function select<T = any>(table: string, params: Record<string, string> = {}, page = 1000): Promise<T[]> {
-  const out: T[] = [];
-  for (let off = 0; ; off += page) {
-    const qs = new URLSearchParams(params).toString();
+  const qs = new URLSearchParams(params).toString();
+  const one = async (off: number): Promise<T[]> => {
     const r = await fetch(`${REST}/${table}?${qs}`, { headers: h({ "Range-Unit": "items", Range: `${off}-${off + page - 1}` }), cache: "no-store" });
     if (!r.ok) throw new Error(`${table}: ${r.status} ${await r.text()}`);
-    const rows = await r.json(); out.push(...rows);
-    if (rows.length < page) return out;
+    return r.json();
+  };
+  const out: T[] = await one(0);
+  if (out.length < page || params.limit) return out;
+  for (let off = page; ; off += page * PAR) {
+    const pages = await Promise.all(Array.from({ length: PAR }, (_, i) => one(off + i * page)));
+    for (const rows of pages) { out.push(...rows); if (rows.length < page) return out; }
   }
 }
 

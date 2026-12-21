@@ -6,6 +6,7 @@ import { RecyclingTable } from "../recycling";
 import ZipCoverage from "../zipcoverage";
 import CityTracker from "./cities";
 import TextivoCampaigns from "./textivo";
+import GhlSync from "./ghl";
 import { loadRecycling } from "@/lib/recycling";
 import type { By } from "@/lib/lifecycle";
 import { marketShort } from "@/lib/lists";
@@ -122,6 +123,7 @@ export default async function Tracker({ searchParams }: { searchParams: { by?: s
     </tbody></table></div>
     <CityTracker />
     <TextivoCampaigns />
+    <GhlSync />
     <Lifecycle by={by} />
     <h2>Skip trace quality</h2>
     <div className="grid">
